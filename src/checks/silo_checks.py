@@ -68,6 +68,21 @@ def main():
         ORDER BY location, rn
     """)
 
+    # Check 4: list every day where any variable used a long-term average
+    # (code 75). We look at the whole history, newest first, to see whether
+    # the problem is only the latest day or something more frequent.
+    show(con, "Days using long-term averages (code 75)", """
+        SELECT location, date, daily_rain_source, max_temp_source, min_temp_source
+        FROM raw_silo_daily
+        WHERE daily_rain_source = 75
+           OR max_temp_source = 75
+           OR min_temp_source = 75
+        ORDER BY date DESC
+        LIMIT 20
+    """)
 
+
+# This block must stay at the very end of the file: it runs main() only
+# when you execute the file directly.
 if __name__ == "__main__":
     main()
