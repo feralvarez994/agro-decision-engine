@@ -49,6 +49,11 @@ def main():
     frames = [load_file(p) for p in sorted(RAW_DIR.glob("*.csv"))]
     data = pd.concat(frames, ignore_index=True)
 
+        # If a location was downloaded on different days, several files overlap.
+    # Keep one row per location and day, taking the newest file (the file
+    # names end with the download date, so the last one is the newest).
+    data = data.drop_duplicates(subset=["location", "date"], keep="last")
+
     # Open (or create) the database file.
     con = duckdb.connect(str(DB_PATH))
 
