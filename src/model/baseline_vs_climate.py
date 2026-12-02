@@ -18,6 +18,30 @@ DB_PATH = Path("data/agro.duckdb")
 HORIZON_WEEKS = 8                        # how far ahead we forecast
 TEST_START = pd.Timestamp("2018-01-01")  # everything from here is test data
 
+# Forecasts whose outcome is published on or after this date belong to the
+# 2024-2026 period. It was meant as a holdout, but it was already seen while
+# the models were being designed (2026-12-01/02), so it is not out-of-sample.
+# Exploratory experiments stop before it, so it is not looked at again; only
+# rolling_evaluation_fx.py reports it, labelled as seen during development.
+HOLDOUT_START = pd.Timestamp("2024-01-01")
+
+
+def target_known_on(weeks):
+    """Return the day each forecast's outcome is known.
+
+    The target of the forecast made in week t is the price of week t + 8,
+    which is complete on the Sunday that ends that week.
+
+    Args:
+        weeks: The Mondays that index the modelling table.
+    """
+    return weeks + pd.Timedelta(weeks=HORIZON_WEEKS, days=6)
+
+
+def targets_known_before(data, cutoff):
+    """Keep only the rows whose outcome is known before `cutoff`."""
+    return data[target_known_on(data.index) < cutoff]
+
 
 def load_prices(con):
     """Return one price per week on a complete weekly calendar.
@@ -112,7 +136,7 @@ def main():
     # target looks 8 weeks ahead and must not reach into the test period.
     train_end = TEST_START - pd.Timedelta(weeks=HORIZON_WEEKS)
     train = data[data.index < train_end]
-    test = data[data.index >= TEST_START]
+    test = targets_known_before(data[data.index >= TEST_START], HOLDOUT_START)
     print(f"Train weeks: {len(train)}  |  Test weeks: {len(test)}")
     print(f"Test period: {test.index.min().date()} to {test.index.max().date()}\n")
 

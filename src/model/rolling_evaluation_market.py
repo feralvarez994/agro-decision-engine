@@ -21,7 +21,10 @@ The exchange rate is not included.
 import duckdb
 import pandas as pd
 
-from baseline_vs_climate import DB_PATH, HORIZON_WEEKS, build_dataset, evaluate
+from baseline_vs_climate import (
+    DB_PATH, HOLDOUT_START, HORIZON_WEEKS, build_dataset, evaluate,
+    targets_known_before,
+)
 
 FIRST_TEST_YEAR = 2012
 MIN_TEST_WEEKS = 20  # skip years with too few test weeks to be meaningful
@@ -122,7 +125,8 @@ def main():
     }
 
     rows = []
-    for year in range(FIRST_TEST_YEAR, data.index.max().year + 1):
+    # Stop before the 2024-2026 period (see HOLDOUT_START).
+    for year in range(FIRST_TEST_YEAR, HOLDOUT_START.year):
         test_start = pd.Timestamp(f"{year}-01-01")
         test_end = pd.Timestamp(f"{year + 1}-01-01")
 
@@ -130,6 +134,7 @@ def main():
         # looks 8 weeks ahead and must not reach into the test year.
         train = data[data.index < test_start - pd.Timedelta(weeks=HORIZON_WEEKS)]
         test = data[(data.index >= test_start) & (data.index < test_end)]
+        test = targets_known_before(test, HOLDOUT_START)
         if len(test) < MIN_TEST_WEEKS:
             continue
 

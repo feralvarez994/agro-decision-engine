@@ -1,19 +1,25 @@
 """Does the AUD/USD exchange rate improve the 8-week EYCI forecast?
 
-Protocol, fixed BEFORE looking at any result:
+Protocol:
 
 1. Five model variants are defined below. All use only relative features
-   (no price level), which worked better in the previous experiment.
+   (no price level), which worked better in the previous experiments.
 2. Development years 2012-2023: each year is a test period, the models are
    trained only on earlier years (with an 8-week gap to avoid leakage).
+   Only forecasts whose outcome is known before 2024-01-01 count, so no
+   2024 price enters the development error.
 3. The variant with the lowest average error in the development years is
-   selected, without looking at 2024-2026.
-4. The holdout years 2024-2026 are then evaluated ONCE, for the selected
-   variant, for R_base and for the naive baseline.
+   selected.
+4. The selected variant, R_base and the naive baseline are then evaluated
+   on 2024-2026.
 
-A variant is only considered an improvement if it beats the naive baseline
-on average both in the development years and in the holdout. After seeing
-the holdout, the experiment must not be modified and re-run.
+2024-2026 is NOT a holdout. It was planned as one, but the earlier
+experiments (baseline_vs_climate.py and the rolling_evaluation scripts)
+had already evaluated every year up to the newest data on 2026-12-01/02,
+and the features, hyperparameters and variants were chosen after seeing
+those results. The 2024-2026 figures are therefore reported as "seen
+during development". Out-of-sample evidence can only come from forecasts
+made from now on (src/forecast/make_forecasts.py).
 
 AUD/USD means US dollars per Australian dollar (RBA "A$1=USD"). A US price in
 US dollars is converted to Australian dollars by dividing it by that rate.
@@ -22,12 +28,14 @@ US dollars is converted to Australian dollars by dividing it by that rate.
 import duckdb
 import pandas as pd
 
-from baseline_vs_climate import DB_PATH, HORIZON_WEEKS, build_dataset, evaluate, load_prices
+from baseline_vs_climate import (
+    DB_PATH, HOLDOUT_START, HORIZON_WEEKS, build_dataset, evaluate, load_prices,
+    targets_known_before,
+)
 from rolling_evaluation_market import MARKET_SERIES, MIN_TEST_WEEKS
 from rolling_evaluation_v2 import load_series
 
-DEV_YEARS = range(2012, 2024)
-HOLDOUT_FIRST_YEAR = 2024
+DEV_YEARS = range(2012, HOLDOUT_START.year)
 
 
 def load_fx(con):
@@ -100,13 +108,16 @@ def weekly_features(observations, prefix, weeks):
     return features
 
 
-def run_years(data, years, variants):
+def run_years(data, years, variants, targets_known_before_date=None):
     """Run one train/test experiment per year and return the MAE of each model.
 
     Args:
         data: The modelling table (features plus the 8-week-ahead target).
         years: The years to use, one at a time, as the test period.
         variants: A dict mapping a model name to its list of feature columns.
+        targets_known_before_date: If given, test rows whose outcome is only
+            known on or after this date are left out (for example the last
+            weeks of 2023, whose targets are 2024 prices).
 
     Returns:
         A DataFrame with one row per year: the baseline MAE and the MAE of
@@ -121,6 +132,8 @@ def run_years(data, years, variants):
         # looks 8 weeks ahead and must not reach into the test year.
         train = data[data.index < test_start - pd.Timedelta(weeks=HORIZON_WEEKS)]
         test = data[(data.index >= test_start) & (data.index < test_end)]
+        if targets_known_before_date is not None:
+            test = targets_known_before(test, targets_known_before_date)
         if len(test) < MIN_TEST_WEEKS:
             continue
 
@@ -148,7 +161,7 @@ def summarize(results, labels):
 
 
 def main():
-    """Run the protocol: development years first, then the holdout once."""
+    """Run the protocol: development years first, then 2024-2026."""
     con = duckdb.connect(str(DB_PATH), read_only=True)
     data = build_dataset(con)
     weeks = pd.date_range(
@@ -188,7 +201,7 @@ def main():
 
     # Step 1: development years.
     print("=== DEVELOPMENT YEARS 2012-2023 (MAE in c/kg, lower is better) ===\n")
-    dev = run_years(data, DEV_YEARS, variants)
+    dev = run_years(data, DEV_YEARS, variants, targets_known_before_date=HOLDOUT_START)
     summarize(dev, list(variants))
 
     # Step 2: select the variant with the lowest average error in development.
@@ -197,16 +210,18 @@ def main():
     print(f"\nSelected variant (lowest development error): {selected}")
     print(f"It beats the baseline on average in development: {dev_beats_baseline}")
 
-    # Step 3: the holdout, evaluated once.
-    holdout_years = range(HOLDOUT_FIRST_YEAR, data.index.max().year + 1)
+    # Step 3: 2024-2026, which was seen during development (see the docstring).
+    seen_years = range(HOLDOUT_START.year, data.index.max().year + 1)
     chosen = {"R_base": variants["R_base"]}
     chosen[selected] = variants[selected]
-    print(f"\n=== HOLDOUT {HOLDOUT_FIRST_YEAR}-{data.index.max().year} (evaluated once) ===\n")
-    holdout = run_years(data, holdout_years, chosen)
-    summarize(holdout, list(chosen))
+    print(f"\n=== {HOLDOUT_START.year}-{data.index.max().year} "
+          f"(seen during development, NOT out-of-sample) ===\n")
+    seen = run_years(data, seen_years, chosen)
+    summarize(seen, list(chosen))
 
-    improved = dev_beats_baseline and holdout[selected].mean() < holdout["baseline"].mean()
-    print(f"\nVariant {selected} beats the baseline on average in BOTH periods: {improved}")
+    improved = dev_beats_baseline and seen[selected].mean() < seen["baseline"].mean()
+    print(f"\nVariant {selected} beats the baseline on average in both periods: {improved}")
+    print("Neither period is out-of-sample: see forecasts/forecast_log.csv for that.")
 
 
 if __name__ == "__main__":
