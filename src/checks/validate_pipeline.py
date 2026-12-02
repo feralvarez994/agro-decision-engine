@@ -31,6 +31,16 @@ MLA_PAGE_FOLDERS = [
 # most 10 days of lag, so older data must stop the pipeline.
 MAX_AGE_DAYS = {"heavy steer": 14, "AUD/USD": 7}
 
+# MLA and the RBA stop publishing over Christmas and New Year. A pause that
+# starts between 15 December and 5 January and lasts at most this many days
+# is normal, both inside the series and at its end.
+YEAR_END_BREAK_DAYS = 16
+
+
+def in_year_end_break(day):
+    """Tell whether a date falls in the window where the year-end pause starts."""
+    return (day.month == 12 and day.day >= 15) or (day.month == 1 and day.day <= 5)
+
 
 def check(name, passed, detail="", level="FAIL"):
     """Record and print the result of one check.
@@ -173,7 +183,7 @@ def long_gaps(con, table, date_column, max_gap_days):
     """Return the gaps between consecutive dates longer than max_gap_days.
 
     The year-end break (a gap that starts between 15 December and 5 January
-    and lasts at most 16 days) is normal for MLA and RBA data and is ignored.
+    and lasts at most YEAR_END_BREAK_DAYS) is normal and is ignored.
 
     Returns:
         A list of (first date of the gap, gap in days), longest first, at most 5.
@@ -183,18 +193,32 @@ def long_gaps(con, table, date_column, max_gap_days):
              gaps AS (SELECT obs, LEAD(obs) OVER (ORDER BY obs) - obs AS gap FROM days)
         SELECT obs, gap FROM gaps
         WHERE gap > {max_gap_days}
-          AND NOT (gap <= 16 AND ((month(obs) = 12 AND day(obs) >= 15)
+          AND NOT (gap <= {YEAR_END_BREAK_DAYS} AND ((month(obs) = 12 AND day(obs) >= 15)
                                   OR (month(obs) = 1 AND day(obs) <= 5)))
         ORDER BY gap DESC LIMIT 5""").fetchall()
 
 
-def check_freshness(con, label, table, date_column):
-    """FAIL if the newest row of a table is older than MAX_AGE_DAYS[label]."""
+def check_freshness(con, label, table, date_column, today=None):
+    """FAIL if the newest row of a table is older than allowed.
+
+    The limit is MAX_AGE_DAYS[label]. If the newest row falls where the
+    year-end pause starts, the pause (YEAR_END_BREAK_DAYS) is added, so a
+    series that stopped on 24 December is not stale on 6 January.
+
+    Args:
+        today: The reference date; defaults to today (a parameter for tests).
+    """
+    today = today or date.today()
     last = scalar(con, f"SELECT CAST(MAX({date_column}) AS DATE) FROM {table}")
-    age = (date.today() - last).days
-    check(f"Fresh data: newest row at most {MAX_AGE_DAYS[label]} days old",
-          age <= MAX_AGE_DAYS[label], f"last date {last}, {age} days old")
-    check("No dates in the future", last < date.today(), f"last date {last}")
+    age = (today - last).days
+    allowed = MAX_AGE_DAYS[label]
+    note = ""
+    if in_year_end_break(last):
+        allowed += YEAR_END_BREAK_DAYS
+        note = ", year-end break allowed"
+    check(f"Fresh data: newest row at most {allowed} days old{note}",
+          age <= allowed, f"last date {last}, {age} days old")
+    check("No dates in the future", last < today, f"last date {last}")
 
 
 def check_heavy_steer(con):

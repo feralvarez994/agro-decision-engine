@@ -90,3 +90,27 @@ def test_validator_runs_end_to_end(statuses, monkeypatch):
     monkeypatch.chdir(ROOT)
     v.main()
     assert len(statuses) > 30
+
+
+def freshness_statuses(last_day, today, label="AUD/USD"):
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (d DATE)")
+    con.execute("INSERT INTO t VALUES (?)", [last_day])
+    collected = []
+    original = v.STATUSES
+    v.STATUSES = collected
+    try:
+        v.check_freshness(con, label, "t", "d", today=today)
+    finally:
+        v.STATUSES = original
+    return collected[0]  # the freshness check; [1] is "no future dates"
+
+
+@pytest.mark.parametrize("last_day, today, expected", [
+    (date(2026, 12, 24), date(2027, 1, 6), "PASS"),   # 13 days, inside the year-end pause
+    (date(2026, 12, 24), date(2027, 1, 20), "FAIL"),  # 27 days: more than 7 + 16
+    (date(2026, 11, 20), date(2026, 12, 3), "FAIL"),  # 13 days in November: stale
+    (date(2027, 1, 10), date(2027, 1, 16), "PASS"),   # 6 days, normal limit
+])
+def test_freshness_allows_year_end_break_only(last_day, today, expected):
+    assert freshness_statuses(last_day, today) == expected
