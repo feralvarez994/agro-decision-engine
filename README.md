@@ -33,8 +33,10 @@ predicting a single price. Public data only: no farm-level data.
    0.25-0.75 kg a day on pasture and 1.6-2.4 in the feedlot; interest at 7% a
    year, about A$25 per animal; and 1% mortality, about A$23) the feedlot
    median falls to A$106 (waiting wins 69%) and the pasture median to about
-   A$0 (A$2, waiting wins 50%). `sell_or_wait.py` prints both cases. *Assumptions, not from a published source:*
-   the feedlot gain range (1.6-2.4 kg a day), the 7% interest rate and the 1%
+   A$0 (A$2, 90% interval A$-22 to 23, waiting wins 50%). `sell_or_wait.py`
+   prints both cases, each median with its 90% interval (block bootstrap by
+   calendar year). *Assumptions, not from a published source:* the feedlot
+   gain range (1.6-2.4 kg a day), the 7% interest rate and the 1%
    mortality. The pasture range (0.25-0.75 kg a day) is the wet-season range
    from the northern Australian grazing studies cited in `sell_or_wait.py`, so
    it may not hold in dry seasons or southern regions. Drawing the gain
@@ -44,8 +46,8 @@ predicting a single price. Public data only: no farm-level data.
    history windows the median stayed positive in all 12 variants (A$23-216),
    while the 10th-percentile loss ranged from A$89 to A$343. Two caveats: with
    the last five years of history the 90% interval of the pasture median
-   crosses 0 (A$-23 to 88 with the heavy steer, A$-38 to 122 with the EYCI;
-   block bootstrap by calendar year), and the three "no drift" variants are
+   crosses 0 (A$-32 to 70 with the heavy steer, A$-59 to 97 with the EYCI;
+   `sell_or_wait_compare.py` marks them), and the four "no drift" variants are
    positive by construction, since their median is just the value of the
    weight gained minus the feed.
 3. Validating the data exposed two real problems: the dating of one US price

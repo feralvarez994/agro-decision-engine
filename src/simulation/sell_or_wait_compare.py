@@ -12,6 +12,9 @@ The same animal is valued both ways: 480 kg live weight, which is 250 kg of
 carcass at the assumed 52% dressing percentage. The scenarios (live-weight
 gain and feed cost per day) are the ones of sell_or_wait.py.
 
+Each median comes with its bootstrap interval (sell_or_wait.median_interval),
+and the table marks the variants where that interval crosses 0.
+
 This script only reads the database and prints a table.
 """
 
@@ -20,8 +23,9 @@ import numpy as np
 import pandas as pd
 
 from sell_or_wait import (
-    DB_PATH, DRESSING_PERCENTAGE, HORIZON_DAYS, HORIZON_WEEKS, LIVE_WEIGHT_KG,
+    DB_PATH, DRESSING_PERCENTAGE, HORIZON_DAYS, HORIZON_WEEKS, INTERVAL, LIVE_WEIGHT_KG,
     N_SIMULATIONS, RNG_SEED, SCENARIOS, load_heavy_steer_weekly, load_weekly_prices,
+    median_interval,
 )
 WINDOWS = ["since 2010", "last 5 years", "since 2010, no drift"]
 
@@ -43,9 +47,13 @@ def select_window(changes, window):
         return since_2010
     if window == "last 5 years":
         return changes[changes.index >= changes.index.max() - pd.DateOffset(years=5)]
-    # Same history without the drift: every change is reduced by the median,
-    # so the typical change becomes 0 and only the spread remains.
-    return since_2010 - since_2010.median()
+    return remove_drift(since_2010)
+
+
+def remove_drift(changes):
+    """Reduce every change by the median, so the typical change becomes 0 and
+    only the spread remains."""
+    return changes - np.median(changes)
 
 
 def simulate(price_now, changes, weight_now, weight_future, feed_cost):
@@ -64,41 +72,56 @@ def simulate(price_now, changes, weight_now, weight_future, feed_cost):
     # A fresh generator with a fixed seed: every row draws changes in the
     # same random order, so rows can be compared fairly.
     rng = np.random.default_rng(RNG_SEED)
-    drawn = rng.choice(changes.to_numpy(), size=N_SIMULATIONS, replace=True)
+    drawn = rng.choice(np.asarray(changes), size=N_SIMULATIONS, replace=True)
     sell_now = price_now / 100 * weight_now
     wait = price_now * (1 + drawn) / 100 * weight_future
     break_even = (sell_now + feed_cost) / (price_now / 100 * weight_future) - 1
     return break_even, wait - feed_cost - sell_now
 
 
-def main():
-    """Print the comparison table."""
-    con = duckdb.connect(str(DB_PATH), read_only=True)
-    series = {
-        "EYCI (c/kg cwt)": load_weekly_prices(con),
-        "Heavy steer (c/kg lwt)": load_heavy_steer_weekly(con),
+def load_series(con):
+    """Return {name: (weekly prices, weight factor)} for the two indicators.
+
+    The EYCI is a carcass price, so the animal is valued by its carcass
+    weight (factor = dressing percentage); the heavy steer is a live-weight
+    price (factor 1).
+    """
+    return {
+        "EYCI (c/kg cwt)": (load_weekly_prices(con), DRESSING_PERCENTAGE),
+        "Heavy steer (c/kg lwt)": (load_heavy_steer_weekly(con), 1.0),
     }
-    # The EYCI is a carcass price, so the animal is valued by its carcass
-    # weight; the heavy steer is a live-weight price.
-    carcass_factor = {"EYCI (c/kg cwt)": DRESSING_PERCENTAGE, "Heavy steer (c/kg lwt)": 1.0}
 
-    print(f"Animal: {LIVE_WEIGHT_KG:.0f} kg live ({LIVE_WEIGHT_KG * DRESSING_PERCENTAGE:.0f} kg carcass "
-          f"at {DRESSING_PERCENTAGE:.0%}), waiting {HORIZON_WEEKS} weeks\n")
+
+def comparison_table(series):
+    """Return one row per indicator, scenario and history window.
+
+    Each row has the break-even change, the percentiles of the margin, the
+    median with its bootstrap interval (median_low, median_high) and whether
+    that interval crosses 0.
+    """
     rows = []
-    for name, prices in series.items():
+    for name, (prices, factor) in series.items():
         price_now = prices.dropna().iloc[-1]
-        weight_now = LIVE_WEIGHT_KG * carcass_factor[name]
-        print(f"{name}: latest price {price_now:.1f}, animal worth "
-              f"A${price_now / 100 * weight_now:,.0f} today")
-
+        weight_now = LIVE_WEIGHT_KG * factor
         changes = horizon_changes(prices)
         for scenario in SCENARIOS.values():
             # The animal gains live weight; convert to the weight of the price unit.
-            gain = scenario["live_gain"] * HORIZON_DAYS * carcass_factor[name]
+            gain = scenario["live_gain"] * HORIZON_DAYS * factor
             feed_cost = scenario["feed_cost"] * HORIZON_DAYS
             for window in WINDOWS:
                 sample = select_window(changes, window)
                 break_even, margin = simulate(price_now, sample, weight_now, weight_now + gain, feed_cost)
+
+                # Interval of the median: resample the window's own history by
+                # calendar year. The "no drift" variant removes the drift of
+                # each resampled history, so its interval stays near its point.
+                drift_free = window.endswith("no drift")
+                history = select_window(changes, "since 2010") if drift_free else sample
+
+                def margin_of(c, p=price_now, wn=weight_now, g=gain, fc=feed_cost, df=drift_free):
+                    return simulate(p, remove_drift(c) if df else c, wn, wn + g, fc)[1]
+
+                low, high = median_interval(history, margin_of)
                 rows.append({
                     "price": name,
                     "scenario": scenario["label"],
@@ -108,12 +131,31 @@ def main():
                     "break_even": f"{break_even:+.1%}",
                     "p10": round(np.quantile(margin, 0.10)),
                     "median": round(np.median(margin)),
+                    "median_low": round(low),
+                    "median_high": round(high),
+                    "crosses_0": low <= 0 <= high,
                     "p90": round(np.quantile(margin, 0.90)),
                     "P_wait_wins": f"{(margin > 0).mean():.0%}",
                 })
+    return pd.DataFrame(rows)
 
-    print("\nExtra money from waiting (A$ per animal); P_wait_wins = share of simulations above zero:\n")
-    print(pd.DataFrame(rows).to_string(index=False))
+
+def main():
+    """Print the comparison table."""
+    con = duckdb.connect(str(DB_PATH), read_only=True)
+    series = load_series(con)
+    print(f"Animal: {LIVE_WEIGHT_KG:.0f} kg live ({LIVE_WEIGHT_KG * DRESSING_PERCENTAGE:.0f} kg carcass "
+          f"at {DRESSING_PERCENTAGE:.0%}), waiting {HORIZON_WEEKS} weeks\n")
+    for name, (prices, factor) in series.items():
+        price_now = prices.dropna().iloc[-1]
+        print(f"{name}: latest price {price_now:.1f}, animal worth "
+              f"A${price_now / 100 * LIVE_WEIGHT_KG * factor:,.0f} today")
+
+    table = comparison_table(series)
+    print("\nExtra money from waiting (A$ per animal); P_wait_wins = share of simulations above zero;")
+    print(f"median_low/high = {INTERVAL:.0%} interval of the median (block bootstrap by calendar year);")
+    print("crosses_0 = True means the sign of the median is not established.\n")
+    print(table.to_string(index=False))
 
 
 if __name__ == "__main__":

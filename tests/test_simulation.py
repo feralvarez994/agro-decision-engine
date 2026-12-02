@@ -6,6 +6,8 @@ P(change > break-even). The tests use these closed forms instead of Monte
 Carlo draws, so they are exact and fast.
 """
 
+import contextlib
+import io
 import re
 
 import numpy as np
@@ -59,6 +61,26 @@ def test_alta5_no_drift_median_is_set_by_assumptions(key):
 # --------------------------------------------------------------------------
 # Tests on the real price series
 # --------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def report(tmp_path_factory):
+    """Everything sell_or_wait.py prints, with its charts saved to a temp folder."""
+    original = s.OUTPUT_DIR
+    s.OUTPUT_DIR = tmp_path_factory.mktemp("charts")
+    try:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            s.main()
+    finally:
+        s.OUTPUT_DIR = original
+    return out.getvalue()
+
+
+@pytest.fixture(scope="module")
+def compare_table(con):
+    """The table printed by sell_or_wait_compare.py."""
+    return c.comparison_table(c.load_series(con))
+
 
 @pytest.fixture(scope="module")
 def prices(heavy_steer_weekly):
@@ -128,13 +150,15 @@ def readme_figures():
     feed_med, past_med, feed_p10, past_p10 = map(int, match.groups())
     full = re.search(
         r"the feedlot median falls to A\$(-?\d+) \(waiting wins (\d+)%\) and the "
-        r"pasture median to about A\$0 \(A\$(-?\d+), waiting wins (\d+)%\)", text)
+        r"pasture median to about A\$0 \(A\$(-?\d+), 90% interval A\$(-?\d+) to (-?\d+), "
+        r"waiting wins (\d+)%\)", text)
     assert full, "README key finding 2 no longer has the expected full-cost sentence"
-    feed_full, feed_win, past_full, past_win = map(int, full.groups())
+    feed_full, feed_win, past_full, past_low, past_high, past_win = map(int, full.groups())
     return {"feedlot": {"median": feed_med, "p10": -feed_p10,
                         "full_median": feed_full, "full_win": feed_win},
             "pasture": {"median": past_med, "p10": -past_p10,
-                        "full_median": past_full, "full_win": past_win}}
+                        "full_median": past_full, "full_win": past_win,
+                        "full_interval": (past_low, past_high)}}
 
 
 @pytest.mark.db
@@ -149,43 +173,98 @@ def test_media1_readme_figures_are_reproduced(prices, key):
     full = s.simulate_full_cost_margin(prices.loc[last], changes, sc)
     got = {"median": np.median(margins), "p10": np.percentile(margins, 10),
            "full_median": np.median(full), "full_win": 100 * (full > 0).mean()}
+    if "full_interval" in expected:
+        low, high = s.median_interval(
+            changes, lambda ch: s.simulate_full_cost_margin(prices.loc[last], ch, sc))
+        assert (round(low), round(high)) == expected.pop("full_interval")
     for stat, value in expected.items():
         assert round(got[stat]) == pytest.approx(value, abs=2), (
             f"{key} {stat}: README {value}, code {got[stat]:.0f}")
 
 
-def twelve_variants(con):
-    """Yield (label, price_now, changes, scenario, weight_factor) as in sell_or_wait_compare."""
-    series = {"EYCI": (s.load_weekly_prices(con), s.DRESSING_PERCENTAGE),
-              "heavy": (s.load_heavy_steer_weekly(con), 1.0)}
-    for name, (p, factor) in series.items():
-        changes = c.horizon_changes(p)
-        for key, sc in s.SCENARIOS.items():
-            for window in c.WINDOWS:
-                yield f"{name}/{key}/{window}", p.dropna().iloc[-1], changes, window, sc, factor
+# Why the MEDIA 2 tests changed: the old test asserted that the 90% interval
+# of the median stayed above 0 in all 12 variants, so the README could say
+# "positive in all 12". The audit showed it does not: with the last five years
+# the pasture interval crosses 0. Making that test green would mean bending
+# the simulation. Instead sell_or_wait.py and sell_or_wait_compare.py now
+# compute the interval themselves (sell_or_wait.median_interval) and say when
+# it crosses 0; these tests check that they do, and that the README quotes it.
+
+def test_media2_block_bootstrap_sees_years_that_move_together():
+    """When whole years move together, resampling years must give a much
+    wider interval than resampling weeks one by one."""
+    rng = np.random.default_rng(1)
+    weeks = pd.date_range("2010-01-04", "2025-12-29", freq="W-MON")
+    year_level = {y: rng.normal(0, 0.05) for y in range(2010, 2026)}
+    changes = pd.Series([year_level[d.year] + rng.normal(0, 0.005) for d in weeks], index=weeks)
+
+    low, high = s.median_interval(changes, np.asarray)
+    iid = [np.median(rng.choice(changes.to_numpy(), len(changes))) for _ in range(1000)]
+    iid_low, iid_high = np.percentile(iid, [5, 95])
+    assert high - low > 3 * (iid_high - iid_low)
 
 
 @pytest.mark.db
-@pytest.mark.slow
-def test_media2_median_positive_survives_block_bootstrap(con):
-    """MEDIA 2 - sell_or_wait.py:109, 155: overlapping 8-week windows resampled
-    i.i.d.; no uncertainty is reported. Block bootstrap by
-    calendar year (1000 replicates): the 5th percentile of the median margin
-    must stay above 0 in every variant for README "positive in all 12"."""
-    rng = np.random.default_rng(0)
-    failures = []
-    for label, p_now, changes, window, sc, factor in twelve_variants(con):
-        by_year = {y: g for y, g in changes.groupby(changes.index.year)}
-        years = np.array(list(by_year))
-        medians = []
-        for _ in range(1000):
-            sample = pd.concat([by_year[y] for y in rng.choice(years, len(years))]).sort_index()
-            medians.append(margin_at(p_now, c.select_window(sample, window).median(),
-                                     sc["live_gain"], sc["feed_cost"], factor))
-        lo = np.percentile(medians, 5)
-        if lo <= 0:
-            failures.append(f"{label}: 90% CI lower bound A${lo:.0f}")
-    assert not failures, "; ".join(failures)
+def test_media2_interval_is_reproducible_and_contains_the_median(prices):
+    p_now = prices.loc[prices.dropna().index.max()]
+    changes = s.historical_changes(prices, H)
+    for sc in s.SCENARIOS.values():
+        def margin_of(ch, sc=sc):
+            return s.simulate_margin(p_now, ch, sc["live_gain"], sc["feed_cost"])
+        first = s.median_interval(changes, margin_of)
+        assert first == s.median_interval(changes, margin_of)
+        assert first[0] <= np.median(margin_of(changes)) <= first[1]
+
+
+@pytest.mark.parametrize("low, high, verdict", [
+    (5, 10, "above 0"), (-10, -5, "below 0"), (-5, 10, "CROSSES 0"), (0, 10, "CROSSES 0")])
+def test_media2_interval_verdict(low, high, verdict):
+    assert s.interval_verdict(low, high).startswith(verdict)
+
+
+@pytest.mark.db
+def test_media2_report_flags_every_interval_that_crosses_0(report):
+    """Every median printed by sell_or_wait.py has an interval, and its
+    verdict agrees with the numbers."""
+    pattern = r"90% interval (-?\d+) to (-?\d+),? \(?(above 0|below 0|CROSSES 0)"
+    found = re.findall(pattern, report)
+    # two scenarios x two cost cases x (all history, last five years)
+    assert len(found) == 8, report
+    for low, high, verdict in found:
+        assert s.interval_verdict(int(low), int(high)).startswith(verdict)
+
+
+@pytest.mark.db
+def test_media2_compare_reports_interval_for_every_variant(compare_table):
+    t = compare_table
+    assert len(t) == 12
+    assert (t["median_low"] <= t["median_high"]).all()
+    assert (t["crosses_0"] == ((t["median_low"] <= 0) & (t["median_high"] >= 0))).all()
+
+
+@pytest.mark.db
+def test_media2_readme_quotes_the_compare_table(compare_table):
+    """README key finding 2 must match sell_or_wait_compare.py: the range of
+    the 12 medians, and exactly the variants whose interval crosses 0."""
+    text = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    t = compare_table
+    medians = re.search(r"positive in all 12 variants \(A\$(\d+)-(\d+)\)", text)
+    assert medians, "README no longer has the 12-variant sentence"
+    assert (t["median"] > 0).all()
+    assert (t["median"].min(), t["median"].max()) == tuple(map(int, medians.groups()))
+
+    caveat = re.search(r"with the last five years of history the 90% interval of the pasture "
+                       r"median crosses 0 \(A\$(-?\d+) to (-?\d+) with the heavy steer, "
+                       r"A\$(-?\d+) to (-?\d+) with the EYCI", text)
+    assert caveat, "README no longer has the crossing-0 caveat"
+    heavy_low, heavy_high, eyci_low, eyci_high = map(int, caveat.groups())
+    crossing = t[t["crosses_0"]].set_index(["price", "history"])
+    assert list(crossing["scenario"]) == ["Pasture + hay"] * 2, (
+        f"README names only the last-5-years pasture variants, but these cross 0:\n{crossing}")
+    assert crossing.loc[("Heavy steer (c/kg lwt)", "last 5 years"), ["median_low", "median_high"]].tolist() \
+        == [heavy_low, heavy_high]
+    assert crossing.loc[("EYCI (c/kg cwt)", "last 5 years"), ["median_low", "median_high"]].tolist() \
+        == [eyci_low, eyci_high]
 
 
 @pytest.mark.db
@@ -264,11 +343,9 @@ def test_media4_program_computes_full_costs(prices, key):
 
 
 @pytest.mark.db
-def test_media4_output_labels_both_cost_cases(prices, monkeypatch, capsys, tmp_path):
+def test_media4_output_labels_both_cost_cases(report):
     """MEDIA 4 - the printed report shows both cases, labelled, per scenario."""
-    monkeypatch.setattr(s, "OUTPUT_DIR", tmp_path)  # charts go to a temp folder
-    s.main()
-    out = capsys.readouterr().out
+    out = report
     assert "Neither case includes freight or commissions" in out
     for sc in s.SCENARIOS.values():
         block = out.split(f"Scenario: {sc['label']}")[1].split("Scenario:")[0]

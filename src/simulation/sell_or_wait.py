@@ -18,6 +18,8 @@ Method (empirical bootstrap):
    - full costs: the gain is drawn from its uncertain range, and interest
      and mortality are subtracted too (INTEREST_RATE, MORTALITY).
    Neither case includes freight or commissions.
+5. Report how uncertain the median is: a block bootstrap by calendar year
+   gives an interval for it, and the output says when it crosses 0.
 
 Two waiting scenarios are compared:
 - Feedlot: the animal is fed a feedlot ration (cost and gain from published
@@ -74,6 +76,13 @@ SCENARIOS = {
 INTEREST_RATE = 0.07   # a year, on the money not received by selling today
 MORTALITY = 0.01       # share of animals lost while waiting, valued at today's price
 # Still left out of both cases: freight and commissions.
+
+# Uncertainty of the median margin. The 8-week windows overlap and neighbouring
+# weeks move together, so the changes are resampled in blocks of one calendar
+# year (all the windows that start in a year), not one by one.
+BOOTSTRAP_REPS = 1000
+BOOTSTRAP_SEED = 0
+INTERVAL = 0.90        # central share of the bootstrap medians that is reported
 
 SOURCE_NOTE = "Source: Meat & Livestock Australia (NLRS). Reproduced courtesy of Meat & Livestock Australia Limited - www.mla.com.au"
 
@@ -151,7 +160,7 @@ def simulate_margin(price_now, changes, live_gain, feed_cost_per_day):
     # A fresh generator with a fixed seed means every call draws the same
     # price changes, so scenarios can be compared fairly.
     rng = np.random.default_rng(RNG_SEED)
-    drawn = rng.choice(changes.to_numpy(), size=N_SIMULATIONS, replace=True)
+    drawn = rng.choice(np.asarray(changes), size=N_SIMULATIONS, replace=True)
 
     weight_now, weight_future, feed_cost = waiting_economics(live_gain, feed_cost_per_day)
     # Revenue: price is in cents/kg, so divide by 100 to get dollars.
@@ -184,7 +193,7 @@ def simulate_full_cost_margin(price_now, changes, scenario):
     the two cases differ only by the costs, not by the price draws.
     """
     rng = np.random.default_rng(RNG_SEED)
-    drawn = rng.choice(changes.to_numpy(), size=N_SIMULATIONS, replace=True)
+    drawn = rng.choice(np.asarray(changes), size=N_SIMULATIONS, replace=True)
     gain = rng.uniform(*scenario["gain_range"], size=N_SIMULATIONS)
 
     weight_now, weight_future, feed_cost = waiting_economics(gain, scenario["feed_cost"])
@@ -194,11 +203,51 @@ def simulate_full_cost_margin(price_now, changes, scenario):
     return wait - feed_cost - interest - mortality - sell_now
 
 
-def print_margin(title, margin):
-    """Print the percentiles of one margin distribution and P(waiting wins)."""
+def median_interval(changes, margin_of, reps=BOOTSTRAP_REPS, seed=BOOTSTRAP_SEED):
+    """Return the INTERVAL bootstrap interval (low, high) of the median margin.
+
+    Block bootstrap by calendar year: each replicate draws as many years as
+    the history has, with replacement, joins all the changes that start in
+    those years, and computes the median margin from that history.
+
+    Args:
+        changes: Historical price changes indexed by start week.
+        margin_of: Function from an array of changes to an array of margins,
+            for example lambda c: simulate_margin(price_now, c, gain, cost).
+        reps: Number of bootstrap replicates.
+        seed: Seed of the year draws, so the interval is reproducible.
+    """
+    years = changes.index.year
+    values = changes.to_numpy()
+    blocks = [values[years == year] for year in np.unique(years)]
+    rng = np.random.default_rng(seed)
+    medians = []
+    for _ in range(reps):
+        picked = rng.integers(len(blocks), size=len(blocks))
+        sample = np.concatenate([blocks[i] for i in picked])
+        medians.append(np.median(margin_of(sample)))
+    tail = (1 - INTERVAL) / 2 * 100
+    low, high = np.percentile(medians, [tail, 100 - tail])
+    return float(low), float(high)
+
+
+def interval_verdict(low, high):
+    """Say whether a median interval is above 0, below 0, or crosses 0."""
+    if low > 0:
+        return "above 0"
+    if high < 0:
+        return "below 0"
+    return "CROSSES 0: the sign of the median is not established"
+
+
+def print_margin(title, margin, interval):
+    """Print the percentiles of one margin distribution, the interval of its
+    median and P(waiting wins)."""
+    low, high = interval
     print(f"  {title}")
     print(f"    10th percentile: {np.quantile(margin, 0.10):8.0f}")
-    print(f"    Median:          {np.median(margin):8.0f}")
+    print(f"    Median:          {np.median(margin):8.0f}   "
+          f"{INTERVAL:.0%} interval {low:.0f} to {high:.0f}, {interval_verdict(low, high)}")
     print(f"    90th percentile: {np.quantile(margin, 0.90):8.0f}")
     print(f"    Probability that waiting beats selling now: {(margin > 0).mean():.0%}")
 
@@ -304,27 +353,38 @@ def main():
           f"{INTEREST_RATE:.0%} a year (A${interest:.0f}) and {MORTALITY:.0%} mortality "
           f"(A${mortality:.0f}).")
     print("  Neither case includes freight or commissions.")
+    print(f"  Interval: {INTERVAL:.0%} interval of the median, block bootstrap by "
+          f"calendar year ({BOOTSTRAP_REPS} replicates).")
 
     margins = {}
     for key, s in SCENARIOS.items():
-        margin = simulate_margin(price_now, changes, s["live_gain"], s["feed_cost"])
+        def feed_only(c, s=s):
+            return simulate_margin(price_now, c, s["live_gain"], s["feed_cost"])
+
+        def full_costs(c, s=s):
+            return simulate_full_cost_margin(price_now, c, s)
+
+        margin = feed_only(changes)
         margins[key] = margin
-        full = simulate_full_cost_margin(price_now, changes, s)
+        full = full_costs(changes)
         low, high = s["gain_range"]
         print(f"\nScenario: {s['label']} (feed A${s['feed_cost']}/day)")
         print(f"  Break-even price change (feed only): "
               f"{break_even_change(price_now, s['live_gain'], s['feed_cost']):+.1%}")
-        print_margin(f"FEED ONLY (gain {s['live_gain']} kg/day):", margin)
-        print_margin(f"FULL COSTS (gain {low}-{high} kg/day):", full)
+        print_margin(f"FEED ONLY (gain {s['live_gain']} kg/day):", margin,
+                     median_interval(changes, feed_only))
+        print_margin(f"FULL COSTS (gain {low}-{high} kg/day):", full,
+                     median_interval(changes, full_costs))
 
         # Same scenario, but sampling only the last five years of changes.
-        recent_margin = simulate_margin(price_now, recent, s["live_gain"], s["feed_cost"])
-        recent_full = simulate_full_cost_margin(price_now, recent, s)
-        print(f"  Last five years only ({len(recent)} windows), median: "
-              f"feed only {np.median(recent_margin):.0f} "
-              f"(P win {(recent_margin > 0).mean():.0%}), "
-              f"full costs {np.median(recent_full):.0f} "
-              f"(P win {(recent_full > 0).mean():.0%})")
+        print(f"  Last five years only ({len(recent)} windows):")
+        for name, margin_of in (("FEED ONLY", feed_only), ("FULL COSTS", full_costs)):
+            recent_margin = margin_of(recent)
+            low_ci, high_ci = median_interval(recent, margin_of)
+            print(f"    {name:10s} median {np.median(recent_margin):4.0f}, "
+                  f"{INTERVAL:.0%} interval {low_ci:.0f} to {high_ci:.0f} "
+                  f"({interval_verdict(low_ci, high_ci)}), "
+                  f"P(waiting wins) {(recent_margin > 0).mean():.0%}")
 
     print_grid("Sensitivity, pasture + hay (the most uncertain scenario):",
                price_now, changes, gains=[0.25, 0.5, 0.75], costs=[0.0, 1.2, 2.0, 3.0])
