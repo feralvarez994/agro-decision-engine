@@ -33,7 +33,13 @@ predicting a single price. Public data only: no farm-level data.
    0.25-0.75 kg a day on pasture and 1.6-2.4 in the feedlot; interest at 7% a
    year, about A$25 per animal; and 1% mortality, about A$23) the feedlot
    median falls to A$104 (waiting wins 70%) and the pasture median to about
-   A$0 (A$-1, waiting wins 50%). **On pasture, waiting 8 weeks is a coin flip,
+   A$0 (A$-1, waiting wins 50%). *Assumptions, not from a published source:*
+   the feedlot gain range (1.6-2.4 kg a day), the 7% interest rate and the 1%
+   mortality. The pasture range (0.25-0.75 kg a day) is the wet-season range
+   from the northern Australian grazing studies cited in `sell_or_wait.py`, so
+   it may not hold in dry seasons or southern regions. Drawing the gain
+   uniformly from either range, and the 480 kg live weight, are assumptions
+   too. **Under these assumptions, waiting 8 weeks on pasture is a coin flip,
    not a profit.** With feed costs only, across two price indicators and three
    history windows the median stayed positive in all 12 variants (A$23-216),
    while the 10th-percentile loss ranged from A$89 to A$343. Two caveats: with
