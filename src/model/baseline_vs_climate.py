@@ -16,6 +16,10 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 
 DB_PATH = Path("data/agro.duckdb")
 HORIZON_WEEKS = 8                        # how far ahead we forecast
+# Shallow trees and a low learning rate limit overfitting, which is a real
+# risk with only about 1,000 training weeks. config/forecast_model.json must
+# use the same values (checked by tests/test_forecasts.py).
+MODEL_PARAMS = {"max_depth": 3, "learning_rate": 0.05, "max_iter": 200, "random_state": 42}
 TEST_START = pd.Timestamp("2018-01-01")  # everything from here is test data
 
 # Forecasts whose outcome is published on or after this date belong to the
@@ -86,11 +90,16 @@ def load_climate_features(con):
     return pd.concat(frames, axis=1)
 
 
-def build_dataset(con):
+def build_dataset(con, keep_unknown_targets=False):
     """Combine prices and climate into one table with the forecast target.
 
     The target is the price HORIZON_WEEKS ahead. Each feature only uses
     information available at the time of the forecast.
+
+    Args:
+        keep_unknown_targets: Also keep the latest weeks, whose target is not
+            known yet. They cannot be used for training or evaluation, but
+            they are the weeks a live forecast is made for.
     """
     prices = load_prices(con)
     data = pd.DataFrame(index=prices.index)
@@ -101,7 +110,10 @@ def build_dataset(con):
     data["target_change"] = data["target_price"] / data["price_now"] - 1
     data = data.join(load_climate_features(con))
     # Keep only rows where the price, its recent change and the target exist.
-    return data.dropna(subset=["price_now", "price_change_4w", "target_price"])
+    required = ["price_now", "price_change_4w"]
+    if not keep_unknown_targets:
+        required.append("target_price")
+    return data.dropna(subset=required)
 
 
 def evaluate(name, features, train, test):
@@ -116,11 +128,7 @@ def evaluate(name, features, train, test):
         train: Training rows (the past).
         test: Test rows (the future the model has never seen).
     """
-    # Shallow trees and a low learning rate limit overfitting, which is a
-    # real risk with only about 1,000 training weeks.
-    model = HistGradientBoostingRegressor(
-        max_depth=3, learning_rate=0.05, max_iter=200, random_state=42
-    )
+    model = HistGradientBoostingRegressor(**MODEL_PARAMS)
     model.fit(train[features], train["target_change"])
     predicted_price = test["price_now"] * (1 + model.predict(test[features]))
     mae = (predicted_price - test["target_price"]).abs().mean()

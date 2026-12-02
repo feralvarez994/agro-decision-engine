@@ -160,10 +160,21 @@ def summarize(results, labels):
         print(f"  {label:12s} {results[label].mean():6.1f}   {vs_base:2d}   {vs_r}")
 
 
-def main():
-    """Run the protocol: development years first, then 2024-2026."""
-    con = duckdb.connect(str(DB_PATH), read_only=True)
-    data = build_dataset(con)
+def build_fx_dataset(con, keep_unknown_targets=False):
+    """Return the modelling table with every feature, and the model variants.
+
+    Shared with src/forecast/make_forecasts.py, so live forecasts use exactly
+    the features that were evaluated here.
+
+    Args:
+        con: A DuckDB connection.
+        keep_unknown_targets: Also keep the latest weeks, whose target is not
+            known yet (see build_dataset).
+
+    Returns:
+        A tuple (DataFrame indexed by week, dict of variant -> feature columns).
+    """
+    data = build_dataset(con, keep_unknown_targets=keep_unknown_targets)
     weeks = pd.date_range(
         data.index.min() - pd.Timedelta(weeks=60), data.index.max(), freq="W-MON"
     )
@@ -176,8 +187,6 @@ def main():
         weekly_features(to_aud(beef_usd, fx), "beef_90cl_aud", weeks),
     ], axis=1)
     data = data.join(features)
-    print(f"AUD/USD features available for {data['aud_usd_change_4w'].notna().mean():.0%} "
-          f"of the {len(data)} modelling weeks\n")
 
     # Distance of the EYCI to its 52-week average, computed on the complete
     # weekly calendar so that 52 rows really are 52 weeks.
@@ -198,6 +207,15 @@ def main():
         "R_fx_beef": relative + fx_cols + beef_cols,
         "R_clim_fx": relative + climate + fx_cols,
     }
+    return data, variants
+
+
+def main():
+    """Run the protocol: development years first, then 2024-2026."""
+    con = duckdb.connect(str(DB_PATH), read_only=True)
+    data, variants = build_fx_dataset(con)
+    print(f"AUD/USD features available for {data['aud_usd_change_4w'].notna().mean():.0%} "
+          f"of the {len(data)} modelling weeks\n")
 
     # Step 1: development years.
     print("=== DEVELOPMENT YEARS 2012-2023 (MAE in c/kg, lower is better) ===\n")
