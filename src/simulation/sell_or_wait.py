@@ -20,6 +20,8 @@ Method (empirical bootstrap):
    Neither case includes freight or commissions.
 5. Report how uncertain the median is: a block bootstrap by calendar year
    gives an interval for it, and the output says when it crosses 0.
+6. Report how many historical windows started near the decision's week of
+   the year, and mark LOW CONFIDENCE when the year-end break left few.
 
 Two waiting scenarios are compared:
 - Feedlot: the animal is fed a feedlot ration (cost and gain from published
@@ -83,6 +85,16 @@ MORTALITY = 0.01       # share of animals lost while waiting, valued at today's 
 BOOTSTRAP_REPS = 1000
 BOOTSTRAP_SEED = 0
 INTERVAL = 0.90        # central share of the bootstrap medians that is reported
+
+# Season coverage. The year-end break removes the windows that start in it or
+# end in it (start weeks 44-45 and 52-1), so decisions near those weeks have
+# less history from their own season. The simulation still samples all the
+# windows; this only reports how well the decision's season is represented.
+SEASON_WEEKS = 2       # the decision's week of the year +/- this many weeks
+# LOW CONFIDENCE when the count is below this share of the typical count (the
+# median over the 52 weeks of the year). The neighbourhood has 5 weeks, so 0.8
+# means: more than one whole week of the neighbourhood is missing.
+LOW_CONFIDENCE_SHARE = 0.8
 
 SOURCE_NOTE = "Source: Meat & Livestock Australia (NLRS). Reproduced courtesy of Meat & Livestock Australia Limited - www.mla.com.au"
 
@@ -252,6 +264,47 @@ def print_margin(title, margin, interval):
     print(f"    Probability that waiting beats selling now: {(margin > 0).mean():.0%}")
 
 
+def week_of_year(dates):
+    """Return the ISO week of each date, with week 53 counted as week 52."""
+    return np.minimum(pd.DatetimeIndex(dates).isocalendar().week.to_numpy().astype(int), 52)
+
+
+def season_counts(changes):
+    """Return, for each decision week 1-52, how many historical windows
+    started within SEASON_WEEKS weeks of it (the year wraps: week 1 is next
+    to week 52)."""
+    start_weeks = week_of_year(changes.index)
+    counts = {}
+    for week in range(1, 53):
+        distance = np.abs(start_weeks - week)
+        distance = np.minimum(distance, 52 - distance)
+        counts[week] = int((distance <= SEASON_WEEKS).sum())
+    return pd.Series(counts)
+
+
+def season_coverage(changes, decision_date):
+    """Return (count, typical count, low confidence?) for a decision date.
+
+    count: windows that started within SEASON_WEEKS weeks of the decision's
+    week of the year. typical: the median of that count over the 52 weeks.
+    Low confidence when count < LOW_CONFIDENCE_SHARE * typical.
+    """
+    counts = season_counts(changes)
+    count = int(counts[week_of_year([decision_date])[0]])
+    typical = float(counts.median())
+    return count, typical, count < LOW_CONFIDENCE_SHARE * typical
+
+
+def print_season_coverage(changes, decision_date):
+    """Print the season coverage of a decision and the LOW CONFIDENCE mark."""
+    count, typical, low = season_coverage(changes, decision_date)
+    week = week_of_year([decision_date])[0]
+    print(f"Season coverage: {count} historical windows started within +/-{SEASON_WEEKS} weeks "
+          f"of week {week} (typical {typical:.0f}): "
+          + ("LOW CONFIDENCE, the year-end break removed windows from this season, "
+             "so it is under-represented in the history" if low else "normal"))
+
+
 def print_grid(title, price_now, changes, gains, costs):
     """Print how the result changes with the gain and the feed cost.
 
@@ -345,6 +398,7 @@ def main():
           f"(since {HISTORY_START})")
     print(f"Typical change: 10th pct {changes.quantile(0.10):+.1%}, "
           f"median {changes.median():+.1%}, 90th pct {changes.quantile(0.90):+.1%}")
+    print_season_coverage(changes, last_week)
 
     interest, mortality = holding_costs(price_now)
     print(f"\nTwo cost cases per scenario (AUD per animal, waiting {HORIZON_WEEKS} weeks):")
