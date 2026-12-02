@@ -196,7 +196,9 @@ def plot_scenarios(margins, path):
 
     fig, ax = plt.subplots(figsize=(9, 5))
     for key, margin in margins.items():
-        label = f"{SCENARIOS[key]['label']} (median A${np.median(margin):.0f})"
+        s = SCENARIOS[key]
+        label = (f"{s['label']}: {s['live_gain']} kg/day, A${s['feed_cost']}/day "
+                 f"(median A${np.median(margin):.0f})")
         ax.hist(margin, bins=bins, alpha=0.55, label=label)
     ax.axvline(0, linewidth=2, linestyle="--", color="black", label="Break-even")
     ax.set_title(f"Waiting {HORIZON_WEEKS} weeks vs selling now, by scenario (assumed weights)")
