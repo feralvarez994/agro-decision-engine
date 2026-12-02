@@ -179,7 +179,16 @@ recommendation.
 - The simulation assumes the future resembles 2010-2026, including the price
   rise during that period. Overlapping 8-week windows are not independent, and
   the changes are drawn without regard to the season or the current price
-  level. Windows that start or end in the year-end break are lost.
+  level.
+- The year-end break removes about 40 of the 851 heavy steer 8-week windows
+  since 2010: those that start or end in the Christmas or New Year week. A
+  check that rebuilt them from the last published day of each incomplete
+  week found them more volatile than the rest (standard deviation of the
+  8-week change 13.2% against 8.4%), so the price band and the simulated
+  margins may be somewhat too narrow. The data is left as it is;
+  `sell_or_wait.py` reports how many windows started within two weeks of the
+  decision's week of the year and marks LOW CONFIDENCE when the break left
+  few (decisions in weeks 42-47 and 50-2).
 - Neither cost case in `sell_or_wait.py` includes freight or commissions.
   The feed-only case also keeps the weight gain fixed, and
   `sell_or_wait_compare.py` uses the feed-only case.
