@@ -1,0 +1,92 @@
+"""The validator's own checks (block 2). Raw-page tests run in tmp_path."""
+
+import json
+from datetime import date
+
+import duckdb
+import pytest
+
+import validate_pipeline as v
+
+
+@pytest.fixture
+def statuses(monkeypatch):
+    """Collect the statuses of one test only."""
+    collected = []
+    monkeypatch.setattr(v, "STATUSES", collected)
+    return collected
+
+
+def write_page(folder, year, number, total, n_rows, with_total=True):
+    content = {"data": [{}] * n_rows}
+    if with_total:
+        content["total number rows"] = total
+    (folder / f"{year}_page_{number:03d}.json").write_text(json.dumps(content))
+
+
+def test_raw_pages_complete_year_has_no_problem(tmp_path):
+    write_page(tmp_path, 2025, 1, 150, 100)
+    write_page(tmp_path, 2025, 2, 150, 50)
+    assert v.raw_page_problems(tmp_path) == (1, [])
+
+
+def test_raw_pages_detects_truncated_year(tmp_path):
+    """The ALTA 2 failure mode: page 2 never arrived."""
+    write_page(tmp_path, 2026, 1, 150, 100)
+    n_years, problems = v.raw_page_problems(tmp_path)
+    assert n_years == 1
+    assert problems == ["2026: 100 rows in 1 pages, API total 150"]
+
+
+@pytest.mark.parametrize("setup, expected", [
+    (lambda f: write_page(f, 2024, 1, 0, 3, with_total=False), "no 'total number rows'"),
+    (lambda f: write_page(f, 2024, 2, 150, 50), "page 001 missing"),
+    (lambda f: (f / "2024_page_001.json").write_text("{not json"), "unreadable page"),
+])
+def test_raw_pages_detects_broken_years(tmp_path, setup, expected):
+    setup(tmp_path)
+    _, problems = v.raw_page_problems(tmp_path)
+    assert len(problems) == 1 and expected in problems[0]
+
+
+def test_raw_pages_ignore_staging_and_manifest(tmp_path):
+    write_page(tmp_path, 2025, 1, 1, 1)
+    (tmp_path / "2025_manifest.json").write_text(json.dumps({"to_date": "2025-12-31"}))
+    staging = tmp_path / ".staging_2026_2026-12-02"
+    staging.mkdir()
+    write_page(staging, 2026, 1, 150, 100)
+    assert v.raw_page_problems(tmp_path) == (1, [])
+
+
+def test_check_mla_raw_pages_fails_on_missing_folder_and_bad_year(tmp_path, statuses):
+    for name in v.MLA_PAGE_FOLDERS[1:]:
+        (tmp_path / name).mkdir()
+        write_page(tmp_path / name, 2025, 1, 1, 1)
+    write_page(tmp_path / v.MLA_PAGE_FOLDERS[1], 2026, 1, 150, 100)
+    v.check_mla_raw_pages(tmp_path)
+    assert statuses == ["FAIL", "FAIL", "PASS", "PASS", "PASS"]
+
+
+def test_long_gaps_ignores_year_end_break_only():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (d DATE)")
+    days = ["2024-12-20", "2025-01-01",               # 12-day year-end break: normal
+            "2025-01-02", "2025-06-01", "2025-06-02"]  # 150-day gap: missing data
+    con.executemany("INSERT INTO t VALUES (?)", [[d] for d in days])
+    assert v.long_gaps(con, "t", "d", 3) == [(date(2025, 1, 2), 150)]
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("check_function", [v.check_heavy_steer, v.check_rba_fx])
+def test_new_table_checks_pass_on_current_data(con, statuses, check_function):
+    check_function(con)
+    assert statuses and "FAIL" not in statuses
+
+
+@pytest.mark.db
+def test_validator_runs_end_to_end(statuses, monkeypatch):
+    """The whole validator runs read-only against the real database and raw pages."""
+    from conftest import ROOT
+    monkeypatch.chdir(ROOT)
+    v.main()
+    assert len(statuses) > 30

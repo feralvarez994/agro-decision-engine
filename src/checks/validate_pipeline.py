@@ -2,16 +2,34 @@
 
 Every check prints PASS, WARN or FAIL. FAIL means something is wrong and
 should be fixed. WARN means something worth knowing about. The script only
-reads the database, it never changes it.
+reads the database and the raw MLA pages, it never changes them.
 """
 
+import json
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
 import duckdb
 
 DB_PATH = Path("data/agro.duckdb")
+MLA_RAW_DIR = Path("data/raw/mla")
 STATUSES = []
+
+# The five yearly page caches written by mla_indicators.py, mla_heavy_steer.py
+# and mla_market_reports.py.
+MLA_PAGE_FOLDERS = [
+    "report5_indicator0_by_year",   # EYCI
+    "report5_indicator4_by_year",   # National Heavy Steer Indicator
+    "us_cattle_by_year",
+    "us_imported_beef_by_year",
+    "exports_by_year",
+]
+
+# Newest row allowed, in days before today. The simulation takes the latest
+# heavy steer price as "today's price", and the AUD/USD features accept at
+# most 10 days of lag, so older data must stop the pipeline.
+MAX_AGE_DAYS = {"heavy steer": 14, "AUD/USD": 7}
 
 
 def check(name, passed, detail="", level="FAIL"):
@@ -151,6 +169,141 @@ def check_market(con):
         GROUP BY year, weekday ORDER BY year, n DESC""")
 
 
+def long_gaps(con, table, date_column, max_gap_days):
+    """Return the gaps between consecutive dates longer than max_gap_days.
+
+    The year-end break (a gap that starts between 15 December and 5 January
+    and lasts at most 16 days) is normal for MLA and RBA data and is ignored.
+
+    Returns:
+        A list of (first date of the gap, gap in days), longest first, at most 5.
+    """
+    return con.execute(f"""
+        WITH days AS (SELECT DISTINCT CAST({date_column} AS DATE) AS obs FROM {table}),
+             gaps AS (SELECT obs, LEAD(obs) OVER (ORDER BY obs) - obs AS gap FROM days)
+        SELECT obs, gap FROM gaps
+        WHERE gap > {max_gap_days}
+          AND NOT (gap <= 16 AND ((month(obs) = 12 AND day(obs) >= 15)
+                                  OR (month(obs) = 1 AND day(obs) <= 5)))
+        ORDER BY gap DESC LIMIT 5""").fetchall()
+
+
+def check_freshness(con, label, table, date_column):
+    """FAIL if the newest row of a table is older than MAX_AGE_DAYS[label]."""
+    last = scalar(con, f"SELECT CAST(MAX({date_column}) AS DATE) FROM {table}")
+    age = (date.today() - last).days
+    check(f"Fresh data: newest row at most {MAX_AGE_DAYS[label]} days old",
+          age <= MAX_AGE_DAYS[label], f"last date {last}, {age} days old")
+    check("No dates in the future", last < date.today(), f"last date {last}")
+
+
+def check_heavy_steer(con):
+    """Checks on the raw heavy steer table, the only price used by the simulation."""
+    print("\n--- MLA National Heavy Steer Indicator (simulation price) ---")
+    table = "raw_mla_heavy_steer_daily"
+    dups = scalar(con, f"""
+        SELECT COUNT(*) FROM (
+            SELECT calendar_date FROM {table}
+            GROUP BY calendar_date HAVING COUNT(*) > 1)""")
+    check("No duplicated days", dups == 0, f"{dups} duplicated")
+
+    units = scalar(con, f"SELECT MIN(indicator_units) FROM {table}")
+    n_units = scalar(con, f"SELECT COUNT(DISTINCT indicator_units) FROM {table}")
+    check("Single unit: c/kg lwt", n_units == 1 and units == "c/kg lwt", f"unit {units}")
+
+    # The loader turns non-numeric values into empty ones, so count both.
+    bad = scalar(con, f"""
+        SELECT COUNT(*) FROM {table}
+        WHERE indicator_value IS NULL OR indicator_value <= 0 OR indicator_value > 1000""")
+    check("Prices present and between 0 and 1000 c/kg lwt", bad == 0,
+          f"{bad} empty or outside the range")
+
+    # The series is daily, weekends included: a gap longer than 3 days
+    # outside the year-end break means missing data, for example a year
+    # that was only partly downloaded.
+    gaps = long_gaps(con, table, "calendar_date", 3)
+    check("No missing days outside the year-end break", not gaps,
+          ", ".join(f"{gap} days from {start}" for start, gap in gaps))
+
+    check_freshness(con, "heavy steer", table, "calendar_date")
+
+
+def check_rba_fx(con):
+    """Checks on the raw AUD/USD exchange-rate table used by the FX model."""
+    print("\n--- RBA AUD/USD exchange rate ---")
+    table = "raw_rba_aud_usd"
+    dups = scalar(con, f"""
+        SELECT COUNT(*) FROM (
+            SELECT date FROM {table} GROUP BY date HAVING COUNT(*) > 1)""")
+    check("No duplicated days", dups == 0, f"{dups} duplicated")
+
+    # AUD/USD has stayed between about 0.48 (2001) and 1.10 (2011).
+    bad = scalar(con, f"""
+        SELECT COUNT(*) FROM {table}
+        WHERE aud_usd IS NULL OR aud_usd < 0.3 OR aud_usd > 1.5""")
+    check("Rates present and between 0.3 and 1.5 USD per AUD", bad == 0,
+          f"{bad} empty or outside the range")
+
+    # Business days only: weekends plus public holidays give gaps of up to
+    # 6 days (Easter). Longer gaps mean missing data.
+    gaps = long_gaps(con, table, "date", 6)
+    check("No missing business days (gaps of at most 6 days)", not gaps,
+          ", ".join(f"{gap} days from {start}" for start, gap in gaps))
+
+    check_freshness(con, "AUD/USD", table, "date")
+
+
+def raw_page_problems(folder):
+    """Compare, year by year, the rows in the saved pages with the API's total.
+
+    Only reads the files. Staging subfolders of an unfinished download are
+    ignored, like the loaders do.
+
+    Args:
+        folder: One yearly page cache, for example data/raw/mla/us_cattle_by_year.
+
+    Returns:
+        A tuple (number of years checked, list of problem descriptions).
+    """
+    pages_by_year = defaultdict(list)
+    for path in sorted(folder.glob("*_page_*.json")):
+        pages_by_year[path.name.split("_")[0]].append(path)
+
+    problems = []
+    for year, paths in sorted(pages_by_year.items()):
+        try:
+            pages = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+        except (OSError, json.JSONDecodeError) as error:
+            problems.append(f"{year}: unreadable page ({type(error).__name__})")
+            continue
+        first = folder / f"{year}_page_001.json"
+        if first not in paths:
+            problems.append(f"{year}: page 001 missing")
+            continue
+        total = pages[paths.index(first)].get("total number rows")
+        if not isinstance(total, int):
+            problems.append(f"{year}: page 001 has no 'total number rows'")
+            continue
+        received = sum(len(page.get("data") or []) for page in pages)
+        if received != total:
+            problems.append(f"{year}: {received} rows in {len(paths)} pages, API total {total}")
+    return len(pages_by_year), problems
+
+
+def check_mla_raw_pages(raw_dir=MLA_RAW_DIR):
+    """Every cached MLA year must hold exactly the rows the API announced."""
+    print("\n--- MLA raw pages (data/raw/mla) ---")
+    for name in MLA_PAGE_FOLDERS:
+        folder = raw_dir / name
+        if not folder.is_dir():
+            check(f"{name}: folder exists", False, f"{folder} not found")
+            continue
+        n_years, problems = raw_page_problems(folder)
+        detail = "; ".join(problems[:5]) if problems else f"{n_years} years"
+        check(f"{name}: rows per year match 'total number rows'",
+              n_years > 0 and not problems, detail)
+
+
 def check_weekly(con):
     """Checks on the weekly tables and on consistency with the daily ones."""
     print("\n--- Weekly tables and consistency between layers ---")
@@ -206,6 +359,9 @@ def main():
     check_silo(con)
     check_mla_eyci(con)
     check_market(con)
+    check_heavy_steer(con)
+    check_rba_fx(con)
+    check_mla_raw_pages()
     check_weekly(con)
     print(f"\nSummary: {STATUSES.count('PASS')} PASS, "
           f"{STATUSES.count('WARN')} WARN, {STATUSES.count('FAIL')} FAIL")
