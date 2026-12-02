@@ -118,25 +118,29 @@ def test_alta4_decision_rule_beats_naive_policies(prices, all_changes, key):
         f"{key}: rule A${rule_mean:.0f}/head, always wait A${wait_mean:.0f}, always sell A$0")
 
 
-README_FIGURES = {  # README.md (working copy), finding 2
-    "feedlot": {"median": 216, "p10": -90},
-    "pasture": {"median": 61, "p10": -202},
-}
+def readme_figures():
+    """Read the simulation figures quoted in README key finding 2."""
+    text = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    match = re.search(
+        r"median gain of A\$(\d+) per animal in a feedlot scenario and A\$(\d+) in a "
+        r"pasture scenario, but the 10th percentile was a loss of A\$(\d+) and A\$(\d+)", text)
+    assert match, "README key finding 2 no longer has the expected sentence"
+    feed_med, past_med, feed_p10, past_p10 = map(int, match.groups())
+    return {"feedlot": {"median": feed_med, "p10": -feed_p10},
+            "pasture": {"median": past_med, "p10": -past_p10}}
 
 
 @pytest.mark.db
-@pytest.mark.parametrize("key", list(README_FIGURES))
+@pytest.mark.parametrize("key", ["feedlot", "pasture"])
 def test_media1_readme_figures_are_reproduced(prices, key):
-    """MEDIA 1 - README:18-20 vs the current code (heavy steer)."""
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    if not re.search(r"A\$216", readme):
-        pytest.skip("README no longer quotes these figures")
+    """MEDIA 1 - the figures in README key finding 2 must match the code (heavy steer)."""
+    expected = readme_figures()[key]
     sc = s.SCENARIOS[key]
     last = prices.dropna().index.max()
     margins = s.simulate_margin(prices.loc[last], s.historical_changes(prices, H),
                                 sc["live_gain"], sc["feed_cost"])
     got = {"median": np.median(margins), "p10": np.percentile(margins, 10)}
-    for stat, value in README_FIGURES[key].items():
+    for stat, value in expected.items():
         assert round(got[stat]) == pytest.approx(value, abs=2), (
             f"{key} {stat}: README {value}, code {got[stat]:.0f}")
 

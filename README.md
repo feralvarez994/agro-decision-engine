@@ -1,13 +1,54 @@
 # agro-decision-engine
 
 A decision-support prototype for Australian cattle producers. It combines
-public climate and market data to ask: how uncertain is the cattle price 8
-weeks ahead, and does that uncertainty make waiting worth it?
+public climate, market and exchange-rate data to ask: how uncertain is the
+cattle price 8 weeks ahead, and does that uncertainty make waiting worth it?
 
-**Status: version 1.** The data pipeline and the "sell now vs wait" simulation
-work end to end. The forecasting models did not beat a naive baseline (see
-Results), so the project quantifies price uncertainty instead of predicting a
-single price.
+**Status: version 2.** The data pipeline, the forecasting experiments and the
+"sell now vs wait" simulation work end to end. The forecasting models did not
+beat a naive baseline, so the project quantifies price uncertainty instead of
+predicting a single price. Public data only: no farm-level data.
+
+## Key findings
+
+1. Gradient boosting models using climate, US market prices and the AUD/USD
+   exchange rate did not beat "the price stays the same" at an 8-week horizon,
+   neither in the development years (2012-2023) nor in 2024-2026. 2024-2026 is
+   **not a holdout**: every year up to 2026 was evaluated while the features,
+   hyperparameters and variants were being chosen, so no result here is
+   out-of-sample. That bias favours the models, so the negative result is
+   unlikely to reverse. Out-of-sample evidence will come from the weekly
+   forecasts logged in `forecasts/forecast_log.csv`: each one can be scored
+   about nine weeks after it is made, so the first scores are due in late
+   January 2027.
+2. Since the direction of the price could not be predicted, the simulation
+   shows the range of outcomes instead. Valuing a 480 kg animal with the
+   National Heavy Steer Indicator, waiting 8 weeks had a median gain of A$157
+   per animal in a feedlot scenario and A$51 in a pasture scenario, but the
+   10th percentile was a loss of A$100 and A$170 (waiting won in 77% and 61% of
+   the simulations). These figures count **only the feed**: hay at A$2.0 a day
+   on pasture and the ration at A$7.5 a day in the feedlot, with a fixed gain
+   of 0.5 and 2.0 kg a day. They leave out interest, mortality, freight and
+   commissions. With fuller costs (the gain drawn from its uncertain range,
+   0.25-0.75 kg a day on pasture and 1.6-2.4 in the feedlot; interest at 7% a
+   year, about A$25 per animal; and 1% mortality, about A$23) the feedlot
+   median falls to A$104 (waiting wins 70%) and the pasture median to about
+   A$0 (A$-1, waiting wins 50%). **On pasture, waiting 8 weeks is a coin flip,
+   not a profit.** With feed costs only, across two price indicators and three
+   history windows the median stayed positive in all 12 variants (A$23-216),
+   while the 10th-percentile loss ranged from A$89 to A$343. Two caveats: with
+   the last five years of history the 90% interval of the pasture median
+   crosses 0 (A$-23 to 88 with the heavy steer, A$-38 to 122 with the EYCI;
+   block bootstrap by calendar year), and the three "no drift" variants are
+   positive by construction, since their median is just the value of the
+   weight gained minus the feed.
+3. Validating the data exposed two real problems: the dating of one US price
+   series changes over time, and tree models cannot extrapolate a price level
+   that rose from about 220 to over 1,190 c/kg. Fixing them lowered the error by
+   2-4 c/kg in the backtest, but the baseline still won. Both fixes were chosen
+   after seeing every year, so the improvement is not verified out-of-sample.
+   It could not be separated whether the cause is missing information or an
+   8-week price that behaves like a random walk.
 
 ## Data sources
 
@@ -15,21 +56,48 @@ single price.
   temperature on a 5 km grid, 2000-2026, for two locations (central
   Queensland and the Riverina, NSW). Licensed under CC BY 4.0.
   https://www.longpaddock.qld.gov.au/silo/
-- **MLA Statistics API** (Meat & Livestock Australia): the Eastern Young
-  Cattle Indicator (EYCI), c/kg carcass weight, 2000-2026. The price data
-  comes from the National Livestock Reporting Service. Reproduced courtesy of
-  Meat & Livestock Australia Limited - www.mla.com.au
+- **MLA Statistics API** (Meat & Livestock Australia):
+  - the Eastern Young Cattle Indicator (EYCI, c/kg carcass weight), a
+    seven-day rolling average of young cattle sales at saleyards in Queensland,
+    NSW and Victoria (MLA documents give 23 and 26 saleyards);
+  - the National Heavy Steer Indicator (c/kg live weight), grown steers bought
+    by processors;
+  - the CME Feeder Cattle Index and the US imported beef price (90CL Boneless
+    Beef, NZ/Australia);
+  - Australian red meat exports (downloaded but not used, see Limitations).
+
+  Reproduced courtesy of Meat & Livestock Australia Limited - www.mla.com.au
+- **Reserve Bank of Australia (RBA)**: daily AUD/USD exchange rate (indicative
+  4pm rates): the current statistical table F11.1 (CSV, 2023 onwards) and six
+  historical daily files (.xls, 1999-2022), downloaded by
+  `src/ingest/rba_fx.py`.
 
 ## Pipeline
 
 1. `src/ingest/` downloads raw data exactly as received. The MLA download
-   works year by year, retries on server errors and resumes after an
-   interruption.
-2. `src/load/` loads the raw files into a local DuckDB database.
-3. `src/checks/` runs data quality checks (see below).
-4. `src/transform/build_weekly.py` builds the weekly modelling table.
-5. `src/model/baseline_vs_climate.py` runs the forecasting experiment.
-6. `src/simulation/sell_or_wait.py` runs the decision simulation.
+   works year by year into a staging folder and only replaces a cached year
+   once it is complete; it retries on server errors and rate limits (HTTP 429)
+   and resumes after an interruption. The RBA current table is downloaded again
+   on every run.
+2. `src/load/` loads the raw files into a local DuckDB database. US prices
+   published as 0 (holiday weeks) are dropped on load; the raw files are kept
+   as received.
+3. `src/checks/validate_pipeline.py` runs the data quality checks (PASS, WARN
+   or FAIL), including data freshness and a row count of every cached MLA year
+   against the total announced by the API.
+4. `src/transform/build_weekly.py` builds the weekly modelling tables.
+5. `src/model/` runs the forecasting experiments: a single train/test split
+   (`baseline_vs_climate.py`), rolling yearly evaluations up to 2023
+   (`rolling_evaluation*.py`), and the AUD/USD comparison with development
+   years and the 2024-2026 period (`rolling_evaluation_fx.py`).
+6. `src/simulation/sell_or_wait.py` runs the decision simulation, and
+   `sell_or_wait_compare.py` compares it across price indicators and history
+   windows.
+7. `src/forecast/make_forecasts.py` logs this week's forecasts, frozen in
+   `config/forecast_model.json`, to `forecasts/forecast_log.csv`. It refuses to
+   run if the git tree is not clean, the validator reports a FAIL or the data
+   is stale.
+8. `tests/` checks the pipeline, the evaluation protocol and the simulation.
 
 ## Data quality findings
 
@@ -41,54 +109,78 @@ single price.
   Sunday, so the project works with weekly data (one price per week).
 - 185 days are missing from the price series. Most fall in the year-end break
   (roughly 24 December to 5 January), so they are not filled or invented.
+- The US 90CL beef price is dated on Thursday until 2011, on Wednesday in
+  2012-2016 and on Friday since 2017, so every US series is read with the same
+  lag (the latest value up to the Sunday before the forecast week).
+- Three US cow price series are published as 0 in two holiday weeks (4 July
+  2019 and Thanksgiving 2020). Those rows are dropped on load.
 
 ## Results
 
-**Forecasting the EYCI 8 weeks ahead.** Gradient boosting models were trained
-on data before 2018 and tested on 2018-2026 (with an 8-week gap between the
-two periods, to avoid leakage).
+**Forecasting the EYCI 8 weeks ahead.** In the first experiment, gradient
+boosting models were trained on data before 2018 and tested on 2018-2023 (with
+an 8-week gap between the two periods, to avoid leakage; forecasts whose
+outcome falls in 2024 or later are left out).
 
 | Model | MAE (c/kg) | vs baseline |
 |---|---|---|
-| Baseline: price stays the same | 56.9 | - |
-| Model without climate | 69.0 | +21% |
-| Model with climate | 64.2 | +13% |
+| Baseline: price stays the same | 56.3 | - |
+| Model without climate | 70.1 | +25% |
+| Model with climate | 64.4 | +14% |
 
-Neither model beat the baseline. Adding climate features reduced the model's
-error by about 5 c/kg, but this comes from a single test period, so it is a
-first look and not a conclusion.
+Neither model beat the baseline. The rolling yearly evaluation with relative
+features, US prices and AUD/USD (`rolling_evaluation_fx.py`) gives the same
+answer: in 2012-2023 the baseline averaged 44.2 c/kg against 45.5 for the best
+variant (climate + AUD/USD), and in 2024-2026 56.5 against 59.6. Both periods
+were seen during development (see Key findings).
 
 **Sell now vs wait 8 weeks.** Because the direction of the price could not be
-predicted, the simulation measures how much the price has historically moved
-over 8 weeks (changes since 2010) and applies 10,000 random historical changes
-to the latest price. Historically the 8-week change ranged from -8.7% to
-+12.4% (10th and 90th percentiles).
+predicted, the simulation measures how much the heavy steer price has
+historically moved over 8 weeks (812 changes since 2010) and applies 10,000
+random historical changes to the latest price (487.7 c/kg live weight, week of
+23 November 2026). Historically the 8-week change ranged from -8.0% to +10.7%
+(10th and 90th percentiles), with a median of +1.1%.
 
 ![Price fan chart](docs/price_fan_chart.png)
 
 ![Margin distribution](docs/margin_distribution.png)
 
-The cost figures (carcass weight, weight gain and feed cost) are **illustrative
-placeholders, not real farm data**. The probability that waiting beats selling
-depends almost entirely on them, so it should not be read as a recommendation.
+The live weight of the animal (480 kg) is an **assumption**. The feed costs and
+weight gains come from published figures (feedlot: grain-fed trading budgets
+from Beef Central; pasture: northern Australian grazing studies and the hay
+report of Dairy Australia / AFIA) and do not cover southern regions. The
+simulation costs only the feed. With fuller costs (uncertain gain, interest
+and mortality, see Key findings) the pasture median is about A$0 and the
+feedlot median A$104; those figures are computed in
+`tests/test_simulation.py` (`test_media4_conclusion_survives_full_costs`), not
+by `sell_or_wait.py`. The probability that waiting beats selling depends on
+these figures, so it should not be read as a recommendation.
 
 ## Limitations
 
 - Climate comes from only two grid points, while the EYCI reflects the whole
   eastern market.
-- The models use climate only. Export demand, US prices, the exchange rate and
-  the herd cycle are not included yet.
-- Forecasting results come from one train/test split.
+- The models use climate, two US prices and the AUD/USD rate. Export volumes
+  were downloaded but are not used, and the herd cycle is not included.
+- No result is out-of-sample yet: 2012-2026 was seen while the models were
+  designed. The logged forecasts are the only clean test, and they need
+  several years to separate small differences, because consecutive 8-week
+  forecasts overlap.
 - The simulation assumes the future resembles 2010-2026, including the price
-  rise during that period. Overlapping 8-week windows are not independent.
-- Cost parameters are placeholders.
+  rise during that period. Overlapping 8-week windows are not independent, and
+  the changes are drawn without regard to the season or the current price
+  level. Windows that start or end in the year-end break are lost.
+- `sell_or_wait.py` costs only the feed (no interest, mortality, freight or
+  commissions) and keeps the weight gain fixed in each scenario. The
+  fuller-cost check covers interest, mortality and gain, but not freight or
+  commissions.
 
 ## Next steps
 
-- Add US beef prices and export data from the MLA API.
+- Score the logged forecasts once their outcomes are published (from January
+  2027).
 - Add more climate locations and rainfall anomalies.
-- Evaluate with several test periods.
-- Replace the placeholder costs with real farm figures.
+- Replace the assumed live weight and published budgets with real farm figures.
 - Build a distribution-focused dashboard.
 
 ## How to run
@@ -100,6 +192,25 @@ python src/ingest/silo.py
 python src/load/to_duckdb.py
 python src/ingest/mla_indicators.py
 python src/load/mla_to_duckdb.py
+python src/ingest/mla_heavy_steer.py
+python src/load/mla_heavy_steer_to_duckdb.py
+python src/ingest/mla_market_reports.py
+python src/load/mla_market_to_duckdb.py
+python src/ingest/rba_fx.py
+python src/load/rba_to_duckdb.py
 python src/transform/build_weekly.py
+python src/checks/validate_pipeline.py
 python src/model/baseline_vs_climate.py
+python src/model/rolling_evaluation_fx.py
 python src/simulation/sell_or_wait.py
+python src/simulation/sell_or_wait_compare.py
+python -m pytest tests
+```
+
+Once a week, with a clean git tree and fresh data:
+
+```
+python src/forecast/make_forecasts.py
+git add forecasts/forecast_log.csv
+git commit -m "Log forecasts for the week of ..."
+```
