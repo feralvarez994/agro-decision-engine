@@ -13,8 +13,9 @@ import pytest
 from conftest import ROOT
 
 sys.path.insert(0, str(ROOT / "src" / "forecast"))
+import live_model as lm  # noqa: E402
 import make_forecasts as mf  # noqa: E402
-from baseline_vs_climate import MODEL_PARAMS, target_known_on  # noqa: E402
+from live_model import MODEL_PARAMS, target_known_on  # noqa: E402
 
 CONFIG = json.loads((ROOT / "config" / "forecast_model.json").read_text(encoding="utf-8"))
 
@@ -27,7 +28,7 @@ def test_config_hyperparameters_match_evaluation():
 
 @pytest.mark.db
 def test_config_features_match_evaluated_variants(con):
-    from rolling_evaluation_fx import build_fx_dataset
+    from live_model import build_fx_dataset
     _, variants = build_fx_dataset(con)
     mf.require_same_features(CONFIG["eyci"]["models"], variants)  # raises if not
 
@@ -115,7 +116,7 @@ def test_fresh_week(week, run_date, refused):
 
 @pytest.fixture(scope="module")
 def fx_data(con):
-    from rolling_evaluation_fx import build_fx_dataset
+    from live_model import build_fx_dataset
     return build_fx_dataset(con, keep_unknown_targets=True)
 
 
@@ -123,7 +124,7 @@ def fx_data(con):
 def test_as_of_hides_unfinished_weeks_and_unpublished_targets(fx_data):
     data, _ = fx_data
     cutoff = pd.Timestamp("2025-06-04")  # a Wednesday
-    visible = mf.as_of(data, cutoff)
+    visible = lm.as_of(data, cutoff)
     assert (visible.index + pd.Timedelta(days=6) < cutoff).all()
     known = visible.dropna(subset=["target_price"])
     assert (target_known_on(known.index) < cutoff).all()
@@ -137,7 +138,7 @@ def test_forecast_does_not_change_when_the_future_changes(fx_data):
     data, _ = fx_data
     models = {"baseline": [], "R_base": CONFIG["eyci"]["models"]["R_base"]}
     run_date = date(2025, 6, 4)
-    before = mf.eyci_forecasts(data, models, MODEL_PARAMS, run_date)
+    before = lm.eyci_forecasts(data, models, MODEL_PARAMS, run_date)
 
     garbled = data.copy()
     cutoff = pd.Timestamp(run_date)
@@ -146,7 +147,7 @@ def test_forecast_does_not_change_when_the_future_changes(fx_data):
     feature_cols = [c for c in garbled.columns if c not in ("target_price", "target_change")]
     garbled.loc[future_week, feature_cols] = 1e6
     garbled.loc[future_target, ["target_price", "target_change"]] = 1e6
-    after = mf.eyci_forecasts(garbled, models, MODEL_PARAMS, run_date)
+    after = lm.eyci_forecasts(garbled, models, MODEL_PARAMS, run_date)
 
     assert [r["predicted_price"] for r in before] == [r["predicted_price"] for r in after]
     assert before[0]["forecast_week"] == pd.Timestamp("2025-05-26")
@@ -154,7 +155,7 @@ def test_forecast_does_not_change_when_the_future_changes(fx_data):
 
 @pytest.mark.db
 def test_heavy_steer_band_is_ordered_and_in_the_past(heavy_steer_weekly):
-    band = mf.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3), "2010-01-01", [0.1, 0.5, 0.9])
+    band = lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3), "2010-01-01", [0.1, 0.5, 0.9])
     assert band["p10"] < band["p50"] < band["p90"]
     assert band["forecast_week"] + pd.Timedelta(days=6) < pd.Timestamp("2026-12-03")
 
@@ -213,11 +214,18 @@ def test_config_hash_ignores_line_endings_and_key_order():
 
 # --- model_version -----------------------------------------------------------
 
+# Files that use the model without defining it: they must not change its version.
+NON_MODEL_FILES = {"src/forecast/make_forecasts.py", "src/model/rolling_evaluation_fx.py",
+                   "src/model/baseline_vs_climate.py", "src/simulation/sell_or_wait.py"}
+
+
 @pytest.fixture
 def model_repo(tmp_path):
-    """A git repo holding a copy of the real model files, config and log."""
+    """A git repo holding a copy of the real model files, config and log, plus
+    files that use the model without defining it."""
     paths = sorted({p for files in mf.MODEL_FILES.values() for p in files}
-                   | {"config/forecast_model.json", "forecasts/forecast_log.csv"})
+                   | {"config/forecast_model.json", "forecasts/forecast_log.csv"}
+                   | NON_MODEL_FILES)
     for path in paths:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / path, tmp_path / path)
@@ -257,12 +265,61 @@ def test_unrelated_commit_keeps_model_version(model_repo):
     assert versions_in(model_repo) == before
 
 
-def test_feature_code_change_bumps_only_its_series(model_repo):
+def test_weekly_table_change_bumps_only_eyci(model_repo):
     before = versions_in(model_repo)
-    commit_file(model_repo, "src/model/rolling_evaluation_fx.py", "\n# changed\n", "features")
+    commit_file(model_repo, "src/transform/build_weekly.py", "\n# changed\n", "weekly")
     after = versions_in(model_repo)
     assert after["eyci"] != before["eyci"]
     assert after["heavy_steer"] == before["heavy_steer"]
+
+
+def test_live_model_change_bumps_both_series(model_repo):
+    before = versions_in(model_repo)
+    commit_file(model_repo, "src/forecast/live_model.py", "\n# changed\n", "model")
+    after = versions_in(model_repo)
+    assert after["eyci"] != before["eyci"]
+    assert after["heavy_steer"] != before["heavy_steer"]
+
+
+@pytest.mark.parametrize("path, old, new", [
+    ("src/forecast/make_forecasts.py", "new rows written to", "new rows (edited) written to"),
+    ("src/forecast/make_forecasts.py", '"""Make this week', '"""Edited docstring. Make this week'),
+    ("src/model/rolling_evaluation_fx.py", "Neither period is out-of-sample",
+     "Edited: neither period is out-of-sample"),
+    ("src/model/rolling_evaluation_fx.py", '"""', '"""Edited docstring. '),
+    ("src/model/baseline_vs_climate.py", '"""', '"""Edited docstring. '),
+    ("src/simulation/sell_or_wait.py", "Heavy steer indicator: latest price",
+     "Edited: heavy steer indicator, latest price"),
+])
+def test_editing_runner_or_experiment_keeps_model_version(model_repo, path, old, new):
+    """A print or docstring edit in the script that runs the model, or in an
+    experiment that reuses it, does not change model_version."""
+    before = versions_in(model_repo)
+    target = model_repo / path
+    text = target.read_text(encoding="utf-8")
+    assert old in text, f"{old!r} not in {path}"
+    target.write_text(text.replace(old, new, 1), encoding="utf-8")
+    git(model_repo, "commit", "-q", "-am", f"edit {path}")
+    assert versions_in(model_repo) == before
+
+
+def test_runner_and_experiments_are_not_model_files():
+    listed = {p for files in mf.MODEL_FILES.values() for p in files}
+    assert not listed & NON_MODEL_FILES
+    assert not any(p.startswith(("src/model/", "src/simulation/")) for p in listed)
+
+
+def test_live_model_imports_no_project_module():
+    """live_model.py is hashed on its own: if it imported another project
+    module, a change there would move the forecasts without a new version."""
+    import ast
+    tree = ast.parse((ROOT / "src" / "forecast" / "live_model.py").read_text(encoding="utf-8"))
+    imported = {alias.name.split(".")[0] for node in ast.walk(tree)
+                if isinstance(node, ast.Import) for alias in node.names}
+    imported |= {node.module.split(".")[0] for node in ast.walk(tree)
+                 if isinstance(node, ast.ImportFrom) and node.module}
+    project = {f.stem for f in (ROOT / "src").rglob("*.py")}
+    assert not imported & project, imported & project
 
 
 def test_config_change_bumps_only_its_series(model_repo):
@@ -280,7 +337,7 @@ def test_config_change_bumps_only_its_series(model_repo):
 def test_line_endings_do_not_change_model_version(model_repo):
     """Committing a model file again with CRLF (same text) keeps the version."""
     before = versions_in(model_repo)
-    path = model_repo / "src" / "model" / "baseline_vs_climate.py"
+    path = model_repo / "src" / "forecast" / "live_model.py"
     text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
     git(model_repo, "-c", "core.autocrlf=true", "add", ".")

@@ -102,7 +102,9 @@ predicting a single price. Public data only: no farm-level data.
 7. `src/forecast/make_forecasts.py` logs this week's forecasts, frozen in
    `config/forecast_model.json`, to `forecasts/forecast_log.csv`. It refuses to
    run if the git tree is not clean, the validator reports a FAIL or the data
-   is stale.
+   is stale. The model it runs (features, training and price band) lives in
+   `src/forecast/live_model.py`, which the experiments import too, so they
+   evaluate exactly the logged features.
 8. `tests/` checks the pipeline, the evaluation protocol and the simulation.
 
 ## Data quality findings

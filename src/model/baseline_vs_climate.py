@@ -8,18 +8,19 @@ We compare three forecasts on data the models never saw:
 The gap between models 2 and 3 is the contribution of the climate data.
 """
 
+import sys
 from pathlib import Path
 
 import duckdb
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingRegressor
+
+# The shared model code lives in src/forecast/live_model.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from live_model import (  # noqa: E402
+    HORIZON_WEEKS, build_dataset, make_model, target_known_on,
+)
 
 DB_PATH = Path("data/agro.duckdb")
-HORIZON_WEEKS = 8                        # how far ahead we forecast
-# Shallow trees and a low learning rate limit overfitting, which is a real
-# risk with only about 1,000 training weeks. config/forecast_model.json must
-# use the same values (checked by tests/test_forecasts.py).
-MODEL_PARAMS = {"max_depth": 3, "learning_rate": 0.05, "max_iter": 200, "random_state": 42}
 TEST_START = pd.Timestamp("2018-01-01")  # everything from here is test data
 
 # Forecasts whose outcome is published on or after this date belong to the
@@ -30,90 +31,9 @@ TEST_START = pd.Timestamp("2018-01-01")  # everything from here is test data
 HOLDOUT_START = pd.Timestamp("2024-01-01")
 
 
-def target_known_on(weeks):
-    """Return the day each forecast's outcome is known.
-
-    The target of the forecast made in week t is the price of week t + 8,
-    which is complete on the Sunday that ends that week.
-
-    Args:
-        weeks: The Mondays that index the modelling table.
-    """
-    return weeks + pd.Timedelta(weeks=HORIZON_WEEKS, days=6)
-
-
 def targets_known_before(data, cutoff):
     """Keep only the rows whose outcome is known before `cutoff`."""
     return data[target_known_on(data.index) < cutoff]
-
-
-def load_prices(con):
-    """Return one price per week on a complete weekly calendar.
-
-    We keep only complete weeks (7 days of price). The calendar is completed
-    with empty rows for missing weeks, so that shifting N rows always means
-    N real weeks. We never fill those empty rows with invented prices.
-    """
-    prices = con.execute("""
-        SELECT week_start, eyci_price
-        FROM weekly_price
-        WHERE price_days = 7
-        ORDER BY week_start
-    """).df()
-    prices["week_start"] = pd.to_datetime(prices["week_start"])
-    prices = prices.set_index("week_start")
-    full_index = pd.date_range(prices.index.min(), prices.index.max(), freq="W-MON")
-    return prices.reindex(full_index)
-
-
-def load_climate_features(con):
-    """Build rolling rainfall and temperature features for each location.
-
-    A rolling sum over 12 weeks means "total rain in the last 12 weeks",
-    a way to capture how wet or dry the recent season has been.
-    """
-    climate = con.execute("""
-        SELECT location, week_start, rain_mm, avg_max_temp
-        FROM weekly_climate
-    """).df()
-    climate["week_start"] = pd.to_datetime(climate["week_start"])
-
-    frames = []
-    for location, group in climate.groupby("location"):
-        group = group.sort_values("week_start").set_index("week_start")
-        features = pd.DataFrame(index=group.index)
-        features[f"rain_4w_{location}"] = group["rain_mm"].rolling(4).sum()
-        features[f"rain_12w_{location}"] = group["rain_mm"].rolling(12).sum()
-        features[f"rain_26w_{location}"] = group["rain_mm"].rolling(26).sum()
-        features[f"max_temp_8w_{location}"] = group["avg_max_temp"].rolling(8).mean()
-        frames.append(features)
-    return pd.concat(frames, axis=1)
-
-
-def build_dataset(con, keep_unknown_targets=False):
-    """Combine prices and climate into one table with the forecast target.
-
-    The target is the price HORIZON_WEEKS ahead. Each feature only uses
-    information available at the time of the forecast.
-
-    Args:
-        keep_unknown_targets: Also keep the latest weeks, whose target is not
-            known yet. They cannot be used for training or evaluation, but
-            they are the weeks a live forecast is made for.
-    """
-    prices = load_prices(con)
-    data = pd.DataFrame(index=prices.index)
-    data["price_now"] = prices["eyci_price"]
-    data["price_change_4w"] = data["price_now"] / data["price_now"].shift(4) - 1
-    data["week_of_year"] = data.index.isocalendar().week.astype(int)
-    data["target_price"] = data["price_now"].shift(-HORIZON_WEEKS)
-    data["target_change"] = data["target_price"] / data["price_now"] - 1
-    data = data.join(load_climate_features(con))
-    # Keep only rows where the price, its recent change and the target exist.
-    required = ["price_now", "price_change_4w"]
-    if not keep_unknown_targets:
-        required.append("target_price")
-    return data.dropna(subset=required)
 
 
 def evaluate(name, features, train, test):
@@ -128,7 +48,7 @@ def evaluate(name, features, train, test):
         train: Training rows (the past).
         test: Test rows (the future the model has never seen).
     """
-    model = HistGradientBoostingRegressor(**MODEL_PARAMS)
+    model = make_model()
     model.fit(train[features], train["target_change"])
     predicted_price = test["price_now"] * (1 + model.predict(test[features]))
     mae = (predicted_price - test["target_price"]).abs().mean()

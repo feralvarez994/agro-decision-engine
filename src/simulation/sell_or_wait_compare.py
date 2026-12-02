@@ -20,31 +20,10 @@ import numpy as np
 import pandas as pd
 
 from sell_or_wait import (
-    DB_PATH, DRESSING_PERCENTAGE, HORIZON_DAYS, HORIZON_WEEKS,
-    N_SIMULATIONS, RNG_SEED, SCENARIOS, load_weekly_prices,
+    DB_PATH, DRESSING_PERCENTAGE, HORIZON_DAYS, HORIZON_WEEKS, LIVE_WEIGHT_KG,
+    N_SIMULATIONS, RNG_SEED, SCENARIOS, load_heavy_steer_weekly, load_weekly_prices,
 )
-
-LIVE_WEIGHT_KG = 480.0   # ASSUMPTION: live weight of the animal today
 WINDOWS = ["since 2010", "last 5 years", "since 2010, no drift"]
-
-
-def load_heavy_steer_weekly(con):
-    """Return one heavy steer price per week on a complete weekly calendar.
-
-    Each week takes the value of its latest day. Only complete weeks (7 days
-    of data) are kept. Missing weeks stay empty (NaN) and are never filled.
-    """
-    df = con.execute("""
-        SELECT CAST(date_trunc('week', calendar_date) AS DATE) AS week_start,
-               arg_max(indicator_value, calendar_date) AS price,
-               COUNT(*) AS days
-        FROM raw_mla_heavy_steer_daily
-        GROUP BY week_start ORDER BY week_start
-    """).df()
-    df["week_start"] = pd.to_datetime(df["week_start"])
-    prices = df[df["days"] == 7].set_index("week_start")["price"]
-    full_index = pd.date_range(prices.index.min(), prices.index.max(), freq="W-MON")
-    return prices.reindex(full_index)
 
 
 def horizon_changes(prices):

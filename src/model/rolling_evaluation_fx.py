@@ -25,87 +25,21 @@ AUD/USD means US dollars per Australian dollar (RBA "A$1=USD"). A US price in
 US dollars is converted to Australian dollars by dividing it by that rate.
 """
 
+import sys
+from pathlib import Path
+
 import duckdb
 import pandas as pd
 
-from baseline_vs_climate import (
-    DB_PATH, HOLDOUT_START, HORIZON_WEEKS, build_dataset, evaluate, load_prices,
-    targets_known_before,
+# The shared model code lives in src/forecast/live_model.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from baseline_vs_climate import (  # noqa: E402
+    DB_PATH, HOLDOUT_START, evaluate, targets_known_before,
 )
-from rolling_evaluation_market import MARKET_SERIES, MIN_TEST_WEEKS
-from rolling_evaluation_v2 import load_series
+from live_model import HORIZON_WEEKS, build_fx_dataset  # noqa: E402
+from rolling_evaluation_market import MIN_TEST_WEEKS  # noqa: E402
 
 DEV_YEARS = range(2012, HOLDOUT_START.year)
-
-
-def load_fx(con):
-    """Return the daily AUD/USD rate, oldest first (columns obs_date, value)."""
-    df = con.execute("""
-        SELECT CAST(date AS DATE) AS obs_date, aud_usd AS value
-        FROM raw_rba_aud_usd ORDER BY obs_date
-    """).df()
-    df["obs_date"] = pd.to_datetime(df["obs_date"]).astype("datetime64[ns]")
-    return df
-
-
-def to_aud(usd_observations, fx):
-    """Convert a US-dollar price series into Australian dollars.
-
-    Each observation is matched with the latest exchange rate on or before
-    its date (at most 5 days old). Because A$1 = x US dollars, a price in
-    US dollars is divided by x to get Australian dollars.
-
-    Args:
-        usd_observations: DataFrame with obs_date and value (US dollars).
-        fx: DataFrame with obs_date and value (the AUD/USD rate).
-
-    Returns:
-        A DataFrame with obs_date and value in Australian dollars.
-    """
-    rates = fx.rename(columns={"obs_date": "fx_date", "value": "fx_rate"})
-    merged = pd.merge_asof(
-        usd_observations, rates,
-        left_on="obs_date", right_on="fx_date",
-        direction="backward", tolerance=pd.Timedelta(days=5),
-    )
-    merged["value"] = merged["value"] / merged["fx_rate"]
-    return merged.dropna(subset=["value"])[["obs_date", "value"]]
-
-
-def weekly_features(observations, prefix, weeks):
-    """Build weekly features from one observed series with a uniform lag.
-
-    For each week, the latest observation dated on or before the Sunday
-    before that week is used (at most 10 days old). The features are
-    relative, so they do not depend on the units of the series.
-
-    Args:
-        observations: DataFrame with obs_date and value, oldest first.
-        prefix: Prefix for the feature names.
-        weeks: The Mondays that index the modelling table.
-
-    Returns:
-        A DataFrame indexed by week with three features.
-    """
-    calendar = pd.DataFrame({"week_start": weeks})
-    calendar["reference_date"] = (
-        calendar["week_start"] - pd.Timedelta(days=1)
-    ).astype("datetime64[ns]")
-
-    # merge_asof matches each reference date with the latest observation on
-    # or before it ("backward").
-    merged = pd.merge_asof(
-        calendar, observations,
-        left_on="reference_date", right_on="obs_date",
-        direction="backward", tolerance=pd.Timedelta(days=10),
-    )
-    price = merged.set_index("week_start")["value"]
-
-    features = pd.DataFrame(index=weeks)
-    features[f"{prefix}_change_4w"] = price / price.shift(4) - 1
-    features[f"{prefix}_change_12w"] = price / price.shift(12) - 1
-    features[f"{prefix}_vs_52w"] = price / price.rolling(52, min_periods=40).mean() - 1
-    return features
 
 
 def run_years(data, years, variants, targets_known_before_date=None):
@@ -158,56 +92,6 @@ def summarize(results, labels):
         vs_base = (results[label] < results["baseline"]).sum()
         vs_r = "-" if label == "R_base" else f"{(results[label] < results['R_base']).sum():2d}"
         print(f"  {label:12s} {results[label].mean():6.1f}   {vs_base:2d}   {vs_r}")
-
-
-def build_fx_dataset(con, keep_unknown_targets=False):
-    """Return the modelling table with every feature, and the model variants.
-
-    Shared with src/forecast/make_forecasts.py, so live forecasts use exactly
-    the features that were evaluated here.
-
-    Args:
-        con: A DuckDB connection.
-        keep_unknown_targets: Also keep the latest weeks, whose target is not
-            known yet (see build_dataset).
-
-    Returns:
-        A tuple (DataFrame indexed by week, dict of variant -> feature columns).
-    """
-    data = build_dataset(con, keep_unknown_targets=keep_unknown_targets)
-    weeks = pd.date_range(
-        data.index.min() - pd.Timedelta(weeks=60), data.index.max(), freq="W-MON"
-    )
-
-    # Exchange rate features, and the 90CL beef price converted to AUD.
-    fx = load_fx(con)
-    beef_usd = load_series(con, *MARKET_SERIES["beef_90cl"])
-    features = pd.concat([
-        weekly_features(fx, "aud_usd", weeks),
-        weekly_features(to_aud(beef_usd, fx), "beef_90cl_aud", weeks),
-    ], axis=1)
-    data = data.join(features)
-
-    # Distance of the EYCI to its 52-week average, computed on the complete
-    # weekly calendar so that 52 rows really are 52 weeks.
-    prices = load_prices(con)["eyci_price"]
-    data["price_vs_52w"] = (
-        prices / prices.rolling(52, min_periods=40).mean() - 1
-    ).reindex(data.index)
-
-    relative = ["price_change_4w", "price_vs_52w", "week_of_year"]
-    climate = [c for c in data.columns if c.startswith(("rain_", "max_temp_"))]
-    fx_cols = [c for c in data.columns if c.startswith("aud_usd_")]
-    beef_cols = [c for c in data.columns if c.startswith("beef_90cl_aud_")]
-
-    variants = {
-        "R_base": relative,
-        "R_clim": relative + climate,
-        "R_fx": relative + fx_cols,
-        "R_fx_beef": relative + fx_cols + beef_cols,
-        "R_clim_fx": relative + climate + fx_cols,
-    }
-    return data, variants
 
 
 def main():

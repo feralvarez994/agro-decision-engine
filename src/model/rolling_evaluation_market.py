@@ -18,13 +18,18 @@ relative measures (percentage changes and distance to the 52-week average).
 The exchange rate is not included.
 """
 
+import sys
+from pathlib import Path
+
 import duckdb
 import pandas as pd
 
-from baseline_vs_climate import (
-    DB_PATH, HOLDOUT_START, HORIZON_WEEKS, build_dataset, evaluate,
-    targets_known_before,
+# The shared model code lives in src/forecast/live_model.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from baseline_vs_climate import (  # noqa: E402
+    DB_PATH, HOLDOUT_START, evaluate, targets_known_before,
 )
+from live_model import BEEF_90CL, HORIZON_WEEKS, build_dataset  # noqa: E402
 
 FIRST_TEST_YEAR = 2012
 MIN_TEST_WEEKS = 20  # skip years with too few test weeks to be meaningful
@@ -32,7 +37,7 @@ MIN_TEST_WEEKS = 20  # skip years with too few test weeks to be meaningful
 # Prefix for the feature names -> (DuckDB table, series name in that table).
 MARKET_SERIES = {
     "cme_feeder": ("raw_mla_us_cattle", "CME Feeder Cattle Index"),
-    "beef_90cl": ("raw_mla_us_imported_beef", "90CL Boneless Beef, NZ/Australia"),
+    "beef_90cl": BEEF_90CL,
 }
 
 

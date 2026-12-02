@@ -10,13 +10,18 @@ This reuses the data preparation and training functions from
 baseline_vs_climate.py, which lives in the same folder.
 """
 
+import sys
+from pathlib import Path
+
 import duckdb
 import pandas as pd
 
-from baseline_vs_climate import (
-    DB_PATH, HOLDOUT_START, HORIZON_WEEKS, build_dataset, evaluate,
-    targets_known_before,
+# The shared model code lives in src/forecast/live_model.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from baseline_vs_climate import (  # noqa: E402
+    DB_PATH, HOLDOUT_START, evaluate, targets_known_before,
 )
+from live_model import HORIZON_WEEKS, build_dataset  # noqa: E402
 
 FIRST_TEST_YEAR = 2012
 MIN_TEST_WEEKS = 20  # skip years with too few test weeks to be meaningful

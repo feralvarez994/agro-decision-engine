@@ -26,6 +26,7 @@ Two waiting scenarios are compared:
 The live weight of the animal is an ASSUMPTION in both scenarios.
 """
 
+import sys
 from pathlib import Path
 
 import duckdb
@@ -36,10 +37,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+# The horizon and the heavy steer weekly prices are shared with the live
+# forecast band (src/forecast/live_model.py), so both use the same series.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from live_model import HORIZON_WEEKS, load_heavy_steer_weekly  # noqa: E402, F401
+
 DB_PATH = Path("data/agro.duckdb")
 OUTPUT_DIR = Path("docs")
 
-HORIZON_WEEKS = 8
 HORIZON_DAYS = HORIZON_WEEKS * 7
 HISTORY_START = "2010-01-01"   # only changes from this date onwards are used
 N_SIMULATIONS = 10_000
@@ -75,27 +80,6 @@ def load_weekly_prices(con):
     """).df()
     prices["week_start"] = pd.to_datetime(prices["week_start"])
     prices = prices.set_index("week_start")["eyci_price"]
-    full_index = pd.date_range(prices.index.min(), prices.index.max(), freq="W-MON")
-    return prices.reindex(full_index)
-
-
-def load_heavy_steer_weekly(con):
-    """Return one heavy steer price per week on a complete weekly calendar.
-
-    Each week takes the value of its latest day (arg_max). Only complete weeks
-    (7 days of data) are kept. Missing weeks stay empty (NaN) and are never
-    filled, so shifting N rows always means N real weeks.
-    """
-    df = con.execute("""
-        SELECT CAST(date_trunc('week', calendar_date) AS DATE) AS week_start,
-               arg_max(indicator_value, calendar_date) AS price,
-               COUNT(*) AS days
-        FROM raw_mla_heavy_steer_daily
-        GROUP BY week_start
-        ORDER BY week_start
-    """).df()
-    df["week_start"] = pd.to_datetime(df["week_start"])
-    prices = df[df["days"] == 7].set_index("week_start")["price"]
     full_index = pd.date_range(prices.index.min(), prices.index.max(), freq="W-MON")
     return prices.reindex(full_index)
 

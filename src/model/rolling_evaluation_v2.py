@@ -20,38 +20,19 @@ Variant names: L = with price level, R = relative features only;
 clim = rainfall and temperature, mkt = US market prices.
 """
 
+import sys
+from pathlib import Path
+
 import duckdb
 import pandas as pd
 
-from baseline_vs_climate import (
-    DB_PATH, HOLDOUT_START, HORIZON_WEEKS, build_dataset, evaluate, load_prices,
-    targets_known_before,
+# The shared model code lives in src/forecast/live_model.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from baseline_vs_climate import (  # noqa: E402
+    DB_PATH, HOLDOUT_START, evaluate, targets_known_before,
 )
-from rolling_evaluation_market import FIRST_TEST_YEAR, MARKET_SERIES, MIN_TEST_WEEKS
-
-
-def load_series(con, table, indicator_name):
-    """Return the observations of one price series, oldest first.
-
-    Values that are zero or negative are not real prices, so they are
-    dropped instead of distorting the percentage changes.
-
-    Args:
-        con: An open DuckDB connection.
-        table: The raw table to read (a constant from MARKET_SERIES).
-        indicator_name: The series name inside that table.
-
-    Returns:
-        A DataFrame with the columns obs_date and value.
-    """
-    df = con.execute(
-        f"SELECT CAST(indicator_date AS DATE) AS obs_date, "
-        f"indicator_value AS value FROM {table} "
-        f"WHERE indicator_name = ? AND indicator_value > 0 ORDER BY obs_date",
-        [indicator_name],
-    ).df()
-    df["obs_date"] = pd.to_datetime(df["obs_date"]).astype("datetime64[ns]")
-    return df
+from live_model import HORIZON_WEEKS, build_dataset, load_prices, load_series  # noqa: E402
+from rolling_evaluation_market import FIRST_TEST_YEAR, MARKET_SERIES, MIN_TEST_WEEKS  # noqa: E402
 
 
 def market_features(con, first_week, last_week):

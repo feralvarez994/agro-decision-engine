@@ -20,7 +20,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 DB_FILE = ROOT / "data" / "agro.duckdb"
 
-for stage in ("ingest", "load", "transform", "model", "simulation", "checks"):
+for stage in ("ingest", "load", "transform", "model", "simulation", "checks", "forecast"):
     path = str(ROOT / "src" / stage)
     if path not in sys.path:
         sys.path.insert(0, path)

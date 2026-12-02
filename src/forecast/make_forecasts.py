@@ -20,10 +20,14 @@ The script refuses to run when:
 - the feature lists of the config and of the code differ, or a feature is
   empty in the forecast week.
 
+The model itself (features, training, band) is in live_model.py; this script
+only runs it: safety checks, messages and the log.
+
 Each series has a model_version: a hash of its config section and of the
 committed content of its MODEL_FILES. It does not depend on the git commit,
-so committing the log keeps the version; the commit is still recorded in
-the git_commit column.
+nor on this script, the experiments or any other file, so committing the log
+or editing a message keeps the version; the commit is still recorded in the
+git_commit column.
 
 The log is append-only: a forecast already logged for the same series,
 model, week and model version is never rewritten. Run it once a week, from
@@ -43,18 +47,13 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import duckdb
-import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingRegressor
+
+import live_model
 
 ROOT = Path(__file__).resolve().parents[2]
-for stage in ("model", "simulation", "checks"):
-    sys.path.insert(0, str(ROOT / "src" / stage))
-
-import sell_or_wait  # noqa: E402
+sys.path.insert(0, str(ROOT / "src" / "checks"))
 import validate_pipeline  # noqa: E402
-from baseline_vs_climate import MODEL_PARAMS, target_known_on  # noqa: E402
-from rolling_evaluation_fx import build_fx_dataset  # noqa: E402
 
 DB_PATH = ROOT / "data" / "agro.duckdb"
 CONFIG_PATH = ROOT / "config" / "forecast_model.json"
@@ -69,22 +68,19 @@ LOG_COLUMNS = [
 # One forecast is identified by these columns; a second run never rewrites it.
 LOG_KEY = ["series", "model", "forecast_week", "model_version"]
 
-# The files that define each series' model: how its features are built and
-# how it is trained. A change to any of them gives a new model_version.
-# Loaders and ingest scripts are not listed: they change the data, which is
-# recorded per row (data_last_week), not the model.
+# The files whose content changes each series' forecasts. A change to any of
+# them gives that series a new model_version. Nothing else is listed:
+# - this script only checks, prints and logs;
+# - the experiments (src/model, src/simulation) import from live_model.py;
+# - loaders and ingest scripts change the data, which is recorded per row
+#   (data_last_week), not the model.
 MODEL_FILES = {
     "eyci": [
-        "src/transform/build_weekly.py",            # weekly price and climate tables
-        "src/model/baseline_vs_climate.py",         # dataset, target, MODEL_PARAMS
-        "src/model/rolling_evaluation_market.py",   # US series names
-        "src/model/rolling_evaluation_v2.py",       # load_series
-        "src/model/rolling_evaluation_fx.py",       # AUD/USD features, variants
-        "src/forecast/make_forecasts.py",           # as_of, training, prediction
+        "src/forecast/live_model.py",       # features, target, training, as_of
+        "src/transform/build_weekly.py",    # weekly EYCI price and climate tables it reads
     ],
     "heavy_steer": [
-        "src/simulation/sell_or_wait.py",           # weekly heavy steer prices
-        "src/forecast/make_forecasts.py",           # as_of, band
+        "src/forecast/live_model.py",       # weekly heavy steer prices, band, horizon
     ],
 }
 # The config section that defines each series (plus horizon_weeks).
@@ -154,73 +150,7 @@ def require_same_features(config_models, code_variants):
         if code_variants.get(model) != features:
             raise RefusedToRun(
                 f"{model}: the features in {CONFIG_PATH.name} differ from "
-                f"rolling_evaluation_fx.build_fx_dataset. Update the config on purpose.")
-
-
-# --- Forecasts ---------------------------------------------------------------
-
-def as_of(data, cutoff):
-    """Return the modelling table as it was known on `cutoff`.
-
-    Weeks that had not ended are removed, and targets that were not yet
-    published are emptied, so nothing from the future can be used.
-    """
-    visible = data[data.index + pd.Timedelta(days=6) < pd.Timestamp(cutoff)].copy()
-    unknown = target_known_on(visible.index) >= pd.Timestamp(cutoff)
-    visible.loc[unknown, ["target_price", "target_change"]] = np.nan
-    return visible
-
-
-def eyci_forecasts(data, models, params, run_date):
-    """Forecast the EYCI 8 weeks after the newest complete week.
-
-    Args:
-        data: Output of build_fx_dataset(con, keep_unknown_targets=True).
-        models: Model name -> feature columns ([] = naive baseline).
-        params: Hyperparameters of the gradient-boosting models.
-        run_date: The day the forecast is made.
-
-    Returns:
-        A list of log rows (dicts), one per model.
-    """
-    visible = as_of(data, run_date)
-    week = visible.index.max()
-    row = visible.loc[[week]]
-    price_now = float(row["price_now"].iloc[0])
-    train = visible.dropna(subset=["target_change"])
-
-    rows = []
-    for model, features in models.items():
-        if not features:
-            predicted = price_now  # "the price stays the same"
-        else:
-            empty = [f for f in features if row[f].isna().any()]
-            if empty:
-                raise RefusedToRun(f"{model}: empty features in week {week.date()}: {empty}")
-            regressor = HistGradientBoostingRegressor(**params)
-            regressor.fit(train[features], train["target_change"])
-            predicted = price_now * (1 + float(regressor.predict(row[features])[0]))
-        rows.append({
-            "series": "eyci", "model": model, "forecast_week": week,
-            "price_now": price_now, "predicted_price": predicted,
-            "train_rows": 0 if not features else len(train),
-        })
-    return rows
-
-
-def heavy_steer_band(prices, run_date, history_start, quantiles):
-    """Return the sell-or-wait price band for the newest complete heavy steer week."""
-    visible = prices[prices.index + pd.Timedelta(days=6) < pd.Timestamp(run_date)]
-    week = visible.dropna().index.max()
-    price_now = float(visible.loc[week])
-    changes = visible.shift(-sell_or_wait.HORIZON_WEEKS) / visible - 1
-    changes = changes[changes.index >= history_start].dropna()
-    band = [price_now * (1 + float(changes.quantile(q))) for q in quantiles]
-    return {
-        "series": "heavy_steer", "model": f"bootstrap_since_{history_start[:4]}",
-        "forecast_week": week, "price_now": price_now, "predicted_price": band[1],
-        "p10": band[0], "p50": band[1], "p90": band[2], "train_rows": len(changes),
-    }
+                f"live_model.build_fx_dataset. Update the config on purpose.")
 
 
 # --- Log ---------------------------------------------------------------------
@@ -239,7 +169,7 @@ def complete_rows(rows, run_at, commit, versions, horizon_weeks, data_last_week)
             "run_at": run_at, "model_version": version, "git_commit": commit,
             "config_sha256": config_sha,
             "target_week": (week + pd.Timedelta(weeks=horizon_weeks)).date().isoformat(),
-            "target_known_on": target_known_on(pd.DatetimeIndex([week]))[0].date().isoformat(),
+            "target_known_on": live_model.target_known_on(pd.DatetimeIndex([week]))[0].date().isoformat(),
             "forecast_week": week.date().isoformat(),
             "data_last_week": data_last_week,
         })
@@ -327,21 +257,25 @@ def main():
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     versions = model_versions(config)
     eyci_cfg = config["eyci"]
-    if eyci_cfg["hyperparameters"] != MODEL_PARAMS:
+    if eyci_cfg["hyperparameters"] != live_model.MODEL_PARAMS:
         raise RefusedToRun("Hyperparameters in the config differ from the evaluated ones "
-                           "(baseline_vs_climate.MODEL_PARAMS)")
+                           "(live_model.MODEL_PARAMS)")
 
     run_date = date.today()
     con = duckdb.connect(str(DB_PATH), read_only=True)
-    data, variants = build_fx_dataset(con, keep_unknown_targets=True)
+    data, variants = live_model.build_fx_dataset(con, keep_unknown_targets=True)
     require_same_features(eyci_cfg["models"], variants)
 
-    rows = eyci_forecasts(data, eyci_cfg["models"], eyci_cfg["hyperparameters"], run_date)
+    try:
+        rows = live_model.eyci_forecasts(data, eyci_cfg["models"],
+                                         eyci_cfg["hyperparameters"], run_date)
+    except live_model.MissingFeatures as error:
+        raise RefusedToRun(str(error)) from error
     require_fresh_week(rows[0]["forecast_week"], run_date, config["max_data_age_days"])
 
     band_cfg = config["heavy_steer_band"]
-    band = heavy_steer_band(sell_or_wait.load_heavy_steer_weekly(con), run_date,
-                            band_cfg["history_start"], band_cfg["quantiles"])
+    band = live_model.heavy_steer_band(live_model.load_heavy_steer_weekly(con), run_date,
+                                       band_cfg["history_start"], band_cfg["quantiles"])
     require_fresh_week(band["forecast_week"], run_date, config["max_data_age_days"])
     rows.append(band)
 
