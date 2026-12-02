@@ -20,6 +20,11 @@ The script refuses to run when:
 - the feature lists of the config and of the code differ, or a feature is
   empty in the forecast week.
 
+Each series has a model_version: a hash of its config section and of the
+committed content of its MODEL_FILES. It does not depend on the git commit,
+so committing the log keeps the version; the commit is still recorded in
+the git_commit column.
+
 The log is append-only: a forecast already logged for the same series,
 model, week and model version is never rewritten. Run it once a week, from
 the project root, after the ingest, load, build_weekly and validation steps:
@@ -63,6 +68,28 @@ LOG_COLUMNS = [
 ]
 # One forecast is identified by these columns; a second run never rewrites it.
 LOG_KEY = ["series", "model", "forecast_week", "model_version"]
+
+# The files that define each series' model: how its features are built and
+# how it is trained. A change to any of them gives a new model_version.
+# Loaders and ingest scripts are not listed: they change the data, which is
+# recorded per row (data_last_week), not the model.
+MODEL_FILES = {
+    "eyci": [
+        "src/transform/build_weekly.py",            # weekly price and climate tables
+        "src/model/baseline_vs_climate.py",         # dataset, target, MODEL_PARAMS
+        "src/model/rolling_evaluation_market.py",   # US series names
+        "src/model/rolling_evaluation_v2.py",       # load_series
+        "src/model/rolling_evaluation_fx.py",       # AUD/USD features, variants
+        "src/forecast/make_forecasts.py",           # as_of, training, prediction
+    ],
+    "heavy_steer": [
+        "src/simulation/sell_or_wait.py",           # weekly heavy steer prices
+        "src/forecast/make_forecasts.py",           # as_of, band
+    ],
+}
+# The config section that defines each series (plus horizon_weeks).
+# max_data_age_days is an operating rule, not part of any model.
+CONFIG_SECTIONS = {"eyci": "eyci", "heavy_steer": "heavy_steer_band"}
 
 
 class RefusedToRun(RuntimeError):
@@ -198,11 +225,16 @@ def heavy_steer_band(prices, run_date, history_start, quantiles):
 
 # --- Log ---------------------------------------------------------------------
 
-def complete_rows(rows, run_at, commit, config_sha, horizon_weeks, data_last_week):
-    """Add the identification and timing columns to every forecast row."""
-    version = f"{commit[:12]}-{config_sha[:12]}"
+def complete_rows(rows, run_at, commit, versions, horizon_weeks, data_last_week):
+    """Add the identification and timing columns to every forecast row.
+
+    Args:
+        versions: Output of model_versions(): series -> (model_version,
+            hash of that series' config section).
+    """
     for row in rows:
         week = row["forecast_week"]
+        version, config_sha = versions[row["series"]]
         row.update({
             "run_at": run_at, "model_version": version, "git_commit": commit,
             "config_sha256": config_sha,
@@ -255,13 +287,45 @@ def config_hash(config):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def committed_blob(path, root=ROOT):
+    """Return git's id of a file's content in HEAD.
+
+    Git stores content with normalised line endings, so the id only changes
+    when the text changes. The tree is clean when this is called, so HEAD
+    holds exactly the files that run.
+    """
+    result = subprocess.run(["git", "rev-parse", f"HEAD:{path}"], cwd=root,
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RefusedToRun(f"{path} (listed in MODEL_FILES) is not committed")
+    return result.stdout.strip()
+
+
+def model_versions(config, root=ROOT):
+    """Return series -> (model_version, hash of the series' config section).
+
+    The version depends ONLY on what defines the model: the series' section
+    of the config and the content of its MODEL_FILES. It does not depend on
+    the git commit, so committing the log (or any unrelated file) keeps the
+    same version and the same forecasts stay comparable over the weeks.
+    """
+    versions = {}
+    for series, section in CONFIG_SECTIONS.items():
+        part = {"horizon_weeks": config["horizon_weeks"], section: config[section]}
+        config_sha = config_hash(part)
+        files = {path: committed_blob(path, root) for path in sorted(MODEL_FILES[series])}
+        digest = config_hash({"config": config_sha, "files": files})
+        versions[series] = (f"{series}-{digest[:16]}", config_sha)
+    return versions
+
+
 def main():
     """Check everything, forecast, and append to the log."""
     commit = require_clean_tree()
     require_valid_pipeline()
 
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    config_sha = config_hash(config)
+    versions = model_versions(config)
     eyci_cfg = config["eyci"]
     if eyci_cfg["hyperparameters"] != MODEL_PARAMS:
         raise RefusedToRun("Hyperparameters in the config differ from the evaluated ones "
@@ -282,7 +346,7 @@ def main():
     rows.append(band)
 
     run_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    complete_rows(rows, run_at, commit, config_sha, config["horizon_weeks"],
+    complete_rows(rows, run_at, commit, versions, config["horizon_weeks"],
                   max(r["forecast_week"] for r in rows).date().isoformat())
     written = append_to_log(rows)
 

@@ -2,6 +2,7 @@
 
 import csv
 import json
+import shutil
 import subprocess
 import sys
 from datetime import date
@@ -163,7 +164,8 @@ def test_heavy_steer_band_is_ordered_and_in_the_past(heavy_steer_weekly):
 def sample_rows():
     rows = [{"series": "eyci", "model": "baseline", "forecast_week": pd.Timestamp("2026-11-23"),
              "price_now": 1053.37, "predicted_price": 1053.37, "train_rows": 0}]
-    return mf.complete_rows(rows, "2026-12-03T00:00:00+00:00", "c" * 40, "f" * 64, 8, "2026-11-23")
+    versions = {"eyci": ("eyci-abc", "f" * 64)}
+    return mf.complete_rows(rows, "2026-12-03T00:00:00+00:00", "c" * 40, versions, 8, "2026-11-23")
 
 
 def test_log_row_dates():
@@ -206,3 +208,95 @@ def test_config_hash_ignores_line_endings_and_key_order():
     changed = json.loads(text)
     changed["horizon_weeks"] = 9
     assert mf.config_hash(changed) != mf.config_hash(lf)
+
+
+
+# --- model_version -----------------------------------------------------------
+
+@pytest.fixture
+def model_repo(tmp_path):
+    """A git repo holding a copy of the real model files, config and log."""
+    paths = sorted({p for files in mf.MODEL_FILES.values() for p in files}
+                   | {"config/forecast_model.json", "forecasts/forecast_log.csv"})
+    for path in paths:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, tmp_path / path)
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "model")
+    return tmp_path
+
+
+def versions_in(repo):
+    config = json.loads((repo / "config" / "forecast_model.json").read_text(encoding="utf-8"))
+    return mf.model_versions(config, repo)
+
+
+def commit_file(repo, path, text, message):
+    target = repo / path
+    target.write_text(target.read_text(encoding="utf-8") + text, encoding="utf-8")
+    git(repo, "add", path)
+    git(repo, "commit", "-q", "-m", message)
+
+
+def test_committing_only_the_log_keeps_model_version(model_repo):
+    """Two commits that only touch forecast_log.csv give the same model_version."""
+    before = versions_in(model_repo)
+    commit_file(model_repo, "forecasts/forecast_log.csv", "week 1 row\n", "log week 1")
+    after_one = versions_in(model_repo)
+    commit_file(model_repo, "forecasts/forecast_log.csv", "week 2 row\n", "log week 2")
+    after_two = versions_in(model_repo)
+    assert before == after_one == after_two
+
+
+def test_unrelated_commit_keeps_model_version(model_repo):
+    before = versions_in(model_repo)
+    (model_repo / "README.md").write_text("notes\n")
+    git(model_repo, "add", "README.md")
+    git(model_repo, "commit", "-q", "-m", "docs")
+    assert versions_in(model_repo) == before
+
+
+def test_feature_code_change_bumps_only_its_series(model_repo):
+    before = versions_in(model_repo)
+    commit_file(model_repo, "src/model/rolling_evaluation_fx.py", "\n# changed\n", "features")
+    after = versions_in(model_repo)
+    assert after["eyci"] != before["eyci"]
+    assert after["heavy_steer"] == before["heavy_steer"]
+
+
+def test_config_change_bumps_only_its_series(model_repo):
+    before = versions_in(model_repo)
+    path = model_repo / "config" / "forecast_model.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["heavy_steer_band"]["history_start"] = "2015-01-01"
+    path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    git(model_repo, "commit", "-q", "-am", "band")
+    after = versions_in(model_repo)
+    assert after["heavy_steer"] != before["heavy_steer"]
+    assert after["eyci"] == before["eyci"]
+
+
+def test_line_endings_do_not_change_model_version(model_repo):
+    """Committing a model file again with CRLF (same text) keeps the version."""
+    before = versions_in(model_repo)
+    path = model_repo / "src" / "model" / "baseline_vs_climate.py"
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    git(model_repo, "-c", "core.autocrlf=true", "add", ".")
+    git(model_repo, "commit", "-q", "--allow-empty", "-m", "crlf")
+    assert versions_in(model_repo) == before
+
+
+def test_uncommitted_model_file_is_refused(model_repo):
+    git(model_repo, "rm", "-q", "src/transform/build_weekly.py")
+    git(model_repo, "commit", "-q", "-m", "remove")
+    config = json.loads((model_repo / "config" / "forecast_model.json").read_text(encoding="utf-8"))
+    with pytest.raises(mf.RefusedToRun, match="build_weekly.py"):
+        mf.model_versions(config, model_repo)
+
+
+def test_all_model_files_are_committed_in_this_repo():
+    config = json.loads((ROOT / "config" / "forecast_model.json").read_text(encoding="utf-8"))
+    versions = mf.model_versions(config)  # raises if a listed file is not committed
+    assert set(versions) == {"eyci", "heavy_steer"}
