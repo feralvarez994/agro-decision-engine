@@ -183,9 +183,13 @@ recommendation.
 - The year-end break removes about 40 of the 851 heavy steer 8-week windows
   since 2010: those that start or end in the Christmas or New Year week. A
   check that rebuilt them from the last published day of each incomplete
-  week found them more volatile than the rest (standard deviation of the
-  8-week change 13.2% against 8.4%), so the price band and the simulated
-  margins may be somewhat too narrow. The data is left as it is;
+  week found them more volatile than the complete windows (standard
+  deviation of the 8-week change 10.2% against 8.0%, leaving out the windows
+  that use three holiday values that jump more than 10% from the day before:
+  25 December 2014, 26 December 2017 and 25 December 2024). Prices tend to
+  fall into Christmas and recover in January-February, so part of this looks
+  seasonal and real; the price band and the simulated margins may be
+  somewhat too narrow. The data is left as it is;
   `sell_or_wait.py` reports how many windows started within two weeks of the
   decision's week of the year and marks LOW CONFIDENCE when the break left
   few (decisions in weeks 42-47 and 50-2).
