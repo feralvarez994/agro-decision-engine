@@ -27,7 +27,9 @@ Each series has a model_version: a hash of its config section and of the
 committed content of its MODEL_FILES. It does not depend on the git commit,
 nor on this script, the experiments or any other file, so committing the log
 or editing a message keeps the version; the commit is still recorded in the
-git_commit column.
+git_commit column. The installed versions of numpy, pandas and scikit-learn
+are recorded in library_versions, outside the hash: an upgrade can move a
+forecast slightly, and that column shows when it happened.
 
 The log is append-only: a forecast already logged for the same series,
 model, week and model version is never rewritten. Run it once a week, from
@@ -42,6 +44,7 @@ import csv
 import hashlib
 import json
 import subprocess
+from importlib import metadata
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -60,11 +63,14 @@ CONFIG_PATH = ROOT / "config" / "forecast_model.json"
 LOG_PATH = ROOT / "forecasts" / "forecast_log.csv"
 
 LOG_COLUMNS = [
-    "run_at", "model_version", "git_commit", "config_sha256",
+    "run_at", "model_version", "git_commit", "config_sha256", "library_versions",
     "series", "model", "forecast_week", "target_week", "target_known_on",
     "price_now", "predicted_price", "p10", "p50", "p90",
     "train_rows", "data_last_week",
 ]
+# Libraries whose version is recorded with every row (pinned in requirements.txt).
+LIBRARIES = ("numpy", "pandas", "scikit-learn")
+
 # One forecast is identified by these columns; a second run never rewrites it.
 LOG_KEY = ["series", "model", "forecast_week", "model_version"]
 
@@ -155,19 +161,26 @@ def require_same_features(config_models, code_variants):
 
 # --- Log ---------------------------------------------------------------------
 
-def complete_rows(rows, run_at, commit, versions, horizon_weeks, data_last_week):
+def library_versions():
+    """Return the installed versions of LIBRARIES, e.g.
+    "numpy=2.5.5;pandas=3.1.1;scikit-learn=1.9.1"."""
+    return ";".join(f"{name}={metadata.version(name)}" for name in LIBRARIES)
+
+
+def complete_rows(rows, run_at, commit, versions, horizon_weeks, data_last_week, libraries):
     """Add the identification and timing columns to every forecast row.
 
     Args:
         versions: Output of model_versions(): series -> (model_version,
             hash of that series' config section).
+        libraries: Output of library_versions(); recorded, not hashed.
     """
     for row in rows:
         week = row["forecast_week"]
         version, config_sha = versions[row["series"]]
         row.update({
             "run_at": run_at, "model_version": version, "git_commit": commit,
-            "config_sha256": config_sha,
+            "config_sha256": config_sha, "library_versions": libraries,
             "target_week": (week + pd.Timedelta(weeks=horizon_weeks)).date().isoformat(),
             "target_known_on": live_model.target_known_on(pd.DatetimeIndex([week]))[0].date().isoformat(),
             "forecast_week": week.date().isoformat(),
@@ -281,7 +294,8 @@ def main():
 
     run_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     complete_rows(rows, run_at, commit, versions, config["horizon_weeks"],
-                  max(r["forecast_week"] for r in rows).date().isoformat())
+                  max(r["forecast_week"] for r in rows).date().isoformat(),
+                  library_versions())
     written = append_to_log(rows)
 
     print(f"\nForecasts for the week of {rows[0]['forecast_week']} "

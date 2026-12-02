@@ -166,7 +166,36 @@ def sample_rows():
     rows = [{"series": "eyci", "model": "baseline", "forecast_week": pd.Timestamp("2026-11-23"),
              "price_now": 1053.37, "predicted_price": 1053.37, "train_rows": 0}]
     versions = {"eyci": ("eyci-abc", "f" * 64)}
-    return mf.complete_rows(rows, "2026-12-03T00:00:00+00:00", "c" * 40, versions, 8, "2026-11-23")
+    return mf.complete_rows(rows, "2026-12-03T00:00:00+00:00", "c" * 40, versions, 8, "2026-11-23",
+                            "numpy=1.0;pandas=2.0;scikit-learn=3.0")
+
+
+def test_log_records_library_versions_outside_the_key():
+    assert "library_versions" in mf.LOG_COLUMNS
+    assert "library_versions" not in mf.LOG_KEY
+    assert sample_rows()[0]["library_versions"] == "numpy=1.0;pandas=2.0;scikit-learn=3.0"
+
+
+def test_library_versions_are_the_installed_ones_and_pinned():
+    """The recorded versions are the installed ones, and requirements.txt
+    pins exactly those, so a fresh install reproduces the logged forecasts."""
+    from importlib import metadata
+    recorded = dict(item.split("=") for item in mf.library_versions().split(";"))
+    assert list(recorded) == ["numpy", "pandas", "scikit-learn"]
+    pins = dict(line.strip().split("==") for line in
+                (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+                if "==" in line)
+    for name, version in recorded.items():
+        assert version == metadata.version(name)
+        assert pins.get(name) == version, f"requirements.txt pins {name}=={pins.get(name)}, installed {version}"
+
+
+def test_second_run_with_other_library_versions_does_not_rewrite_the_log(tmp_path):
+    log = tmp_path / "log.csv"
+    assert mf.append_to_log(sample_rows(), log) == 1
+    upgraded = sample_rows()
+    upgraded[0]["library_versions"] = "numpy=9.9;pandas=9.9;scikit-learn=9.9"
+    assert mf.append_to_log(upgraded, log) == 0
 
 
 def test_log_row_dates():
@@ -342,6 +371,14 @@ def test_line_endings_do_not_change_model_version(model_repo):
     path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
     git(model_repo, "-c", "core.autocrlf=true", "add", ".")
     git(model_repo, "commit", "-q", "--allow-empty", "-m", "crlf")
+    assert versions_in(model_repo) == before
+
+
+def test_library_versions_do_not_change_model_version(model_repo, monkeypatch):
+    """Library versions are recorded per row, not hashed into model_version."""
+    before = versions_in(model_repo)
+    monkeypatch.setattr(mf.metadata, "version", lambda name: "0.0.0")
+    assert mf.library_versions() == "numpy=0.0.0;pandas=0.0.0;scikit-learn=0.0.0"
     assert versions_in(model_repo) == before
 
 
