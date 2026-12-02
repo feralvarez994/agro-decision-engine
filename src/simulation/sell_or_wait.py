@@ -13,7 +13,11 @@ Method (empirical bootstrap):
 1. Take the latest heavy steer price.
 2. Collect the historical percentage changes over the horizon.
 3. Draw 10,000 of them at random and apply each to today's price.
-4. Compare revenue from selling now against waiting, after feed costs.
+4. Compare revenue from selling now against waiting, in two cost cases:
+   - feed only: a fixed daily gain, and only the feed is costed;
+   - full costs: the gain is drawn from its uncertain range, and interest
+     and mortality are subtracted too (INTEREST_RATE, MORTALITY).
+   Neither case includes freight or commissions.
 
 Two waiting scenarios are compared:
 - Feedlot: the animal is fed a feedlot ration (cost and gain from published
@@ -56,10 +60,20 @@ LIVE_WEIGHT_KG = 480.0         # ASSUMPTION: live weight per animal today
 DRESSING_PERCENTAGE = 0.52
 
 # Base case of each scenario: live-weight gain (kg/day) and feed cost (A$/day).
+# gain_range is the uncertain range of the gain, used by the full-cost case:
+# pasture from the northern grazing studies above; the feedlot range is an
+# ASSUMPTION (+/-20% around the budget gain).
 SCENARIOS = {
-    "feedlot": {"label": "Feedlot ration", "live_gain": 2.0, "feed_cost": 7.5},
-    "pasture": {"label": "Pasture + hay", "live_gain": 0.5, "feed_cost": 2.0},
+    "feedlot": {"label": "Feedlot ration", "live_gain": 2.0, "feed_cost": 7.5,
+                "gain_range": (1.6, 2.4)},
+    "pasture": {"label": "Pasture + hay", "live_gain": 0.5, "feed_cost": 2.0,
+                "gain_range": (0.25, 0.75)},
 }
+
+# Full-cost case. Both are ASSUMPTIONS, not from a published source.
+INTEREST_RATE = 0.07   # a year, on the money not received by selling today
+MORTALITY = 0.01       # share of animals lost while waiting, valued at today's price
+# Still left out of both cases: freight and commissions.
 
 SOURCE_NOTE = "Source: Meat & Livestock Australia (NLRS). Reproduced courtesy of Meat & Livestock Australia Limited - www.mla.com.au"
 
@@ -146,6 +160,49 @@ def simulate_margin(price_now, changes, live_gain, feed_cost_per_day):
     return wait - feed_cost - sell_now
 
 
+def holding_costs(price_now):
+    """Return (interest, mortality) in AUD per animal for the waiting period.
+
+    Interest: the money from selling today could earn INTEREST_RATE a year.
+    Mortality: MORTALITY of the animals die, each worth today's value.
+    """
+    sell_now = price_now / 100 * LIVE_WEIGHT_KG
+    return sell_now * INTEREST_RATE * HORIZON_DAYS / 365, sell_now * MORTALITY
+
+
+def simulate_full_cost_margin(price_now, changes, scenario):
+    """Simulate the extra money per animal from waiting, with fuller costs.
+
+    Same as simulate_margin, with three differences:
+    - the daily gain is not fixed: each simulation draws it uniformly from
+      the scenario's gain_range;
+    - the interest on today's value is subtracted;
+    - the expected loss from mortality is subtracted.
+    Freight and commissions are still left out.
+
+    The price changes are drawn with the same seed as simulate_margin, so
+    the two cases differ only by the costs, not by the price draws.
+    """
+    rng = np.random.default_rng(RNG_SEED)
+    drawn = rng.choice(changes.to_numpy(), size=N_SIMULATIONS, replace=True)
+    gain = rng.uniform(*scenario["gain_range"], size=N_SIMULATIONS)
+
+    weight_now, weight_future, feed_cost = waiting_economics(gain, scenario["feed_cost"])
+    sell_now = price_now / 100 * weight_now
+    wait = price_now * (1 + drawn) / 100 * weight_future
+    interest, mortality = holding_costs(price_now)
+    return wait - feed_cost - interest - mortality - sell_now
+
+
+def print_margin(title, margin):
+    """Print the percentiles of one margin distribution and P(waiting wins)."""
+    print(f"  {title}")
+    print(f"    10th percentile: {np.quantile(margin, 0.10):8.0f}")
+    print(f"    Median:          {np.median(margin):8.0f}")
+    print(f"    90th percentile: {np.quantile(margin, 0.90):8.0f}")
+    print(f"    Probability that waiting beats selling now: {(margin > 0).mean():.0%}")
+
+
 def print_grid(title, price_now, changes, gains, costs):
     """Print how the result changes with the gain and the feed cost.
 
@@ -212,7 +269,7 @@ def plot_scenarios(margins, path):
                  f"(median A${np.median(margin):.0f})")
         ax.hist(margin, bins=bins, alpha=0.55, label=label)
     ax.axvline(0, linewidth=2, linestyle="--", color="black", label="Break-even")
-    ax.set_title(f"Waiting {HORIZON_WEEKS} weeks vs selling now, by scenario "
+    ax.set_title(f"Waiting {HORIZON_WEEKS} weeks vs selling now, by scenario, feed costs only "
                  f"({LIVE_WEIGHT_KG:.0f} kg live, heavy steer price)")
     ax.set_xlabel("AUD per animal gained (+) or lost (-) by waiting")
     ax.set_ylabel("Number of simulations")
@@ -240,26 +297,34 @@ def main():
     print(f"Typical change: 10th pct {changes.quantile(0.10):+.1%}, "
           f"median {changes.median():+.1%}, 90th pct {changes.quantile(0.90):+.1%}")
 
+    interest, mortality = holding_costs(price_now)
+    print(f"\nTwo cost cases per scenario (AUD per animal, waiting {HORIZON_WEEKS} weeks):")
+    print("  FEED ONLY:  fixed daily gain; only the feed is costed.")
+    print(f"  FULL COSTS: gain drawn from its uncertain range, plus interest at "
+          f"{INTEREST_RATE:.0%} a year (A${interest:.0f}) and {MORTALITY:.0%} mortality "
+          f"(A${mortality:.0f}).")
+    print("  Neither case includes freight or commissions.")
+
     margins = {}
     for key, s in SCENARIOS.items():
         margin = simulate_margin(price_now, changes, s["live_gain"], s["feed_cost"])
         margins[key] = margin
-        print(f"\nScenario: {s['label']} (gain {s['live_gain']} kg/day live weight, "
-              f"feed A${s['feed_cost']}/day)")
-        print(f"  Break-even price change: "
+        full = simulate_full_cost_margin(price_now, changes, s)
+        low, high = s["gain_range"]
+        print(f"\nScenario: {s['label']} (feed A${s['feed_cost']}/day)")
+        print(f"  Break-even price change (feed only): "
               f"{break_even_change(price_now, s['live_gain'], s['feed_cost']):+.1%}")
-        print(f"  Extra money from waiting {HORIZON_WEEKS} weeks (AUD per animal):")
-        print(f"    10th percentile: {np.quantile(margin, 0.10):8.0f}")
-        print(f"    Median:          {np.median(margin):8.0f}")
-        print(f"    90th percentile: {np.quantile(margin, 0.90):8.0f}")
-        print(f"    Probability that waiting beats selling now: {(margin > 0).mean():.0%}")
+        print_margin(f"FEED ONLY (gain {s['live_gain']} kg/day):", margin)
+        print_margin(f"FULL COSTS (gain {low}-{high} kg/day):", full)
 
         # Same scenario, but sampling only the last five years of changes.
         recent_margin = simulate_margin(price_now, recent, s["live_gain"], s["feed_cost"])
-        print(f"  Last five years only ({len(recent)} windows): "
-              f"10th pct {np.quantile(recent_margin, 0.10):.0f}, "
-              f"median {np.median(recent_margin):.0f}, "
-              f"P(waiting wins) {(recent_margin > 0).mean():.0%}")
+        recent_full = simulate_full_cost_margin(price_now, recent, s)
+        print(f"  Last five years only ({len(recent)} windows), median: "
+              f"feed only {np.median(recent_margin):.0f} "
+              f"(P win {(recent_margin > 0).mean():.0%}), "
+              f"full costs {np.median(recent_full):.0f} "
+              f"(P win {(recent_full > 0).mean():.0%})")
 
     print_grid("Sensitivity, pasture + hay (the most uncertain scenario):",
                price_now, changes, gains=[0.25, 0.5, 0.75], costs=[0.0, 1.2, 2.0, 3.0])

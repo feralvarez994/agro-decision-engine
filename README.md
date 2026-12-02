@@ -32,8 +32,8 @@ predicting a single price. Public data only: no farm-level data.
    commissions. With fuller costs (the gain drawn from its uncertain range,
    0.25-0.75 kg a day on pasture and 1.6-2.4 in the feedlot; interest at 7% a
    year, about A$25 per animal; and 1% mortality, about A$23) the feedlot
-   median falls to A$104 (waiting wins 70%) and the pasture median to about
-   A$0 (A$-1, waiting wins 50%). *Assumptions, not from a published source:*
+   median falls to A$106 (waiting wins 69%) and the pasture median to about
+   A$0 (A$2, waiting wins 50%). `sell_or_wait.py` prints both cases. *Assumptions, not from a published source:*
    the feedlot gain range (1.6-2.4 kg a day), the 7% interest rate and the 1%
    mortality. The pasture range (0.25-0.75 kg a day) is the wet-season range
    from the northern Australian grazing studies cited in `sell_or_wait.py`, so
@@ -156,13 +156,13 @@ random historical changes to the latest price (487.7 c/kg live weight, week of
 The live weight of the animal (480 kg) is an **assumption**. The feed costs and
 weight gains come from published figures (feedlot: grain-fed trading budgets
 from Beef Central; pasture: northern Australian grazing studies and the hay
-report of Dairy Australia / AFIA) and do not cover southern regions. The
-simulation costs only the feed. With fuller costs (uncertain gain, interest
-and mortality, see Key findings) the pasture median is about A$0 and the
-feedlot median A$104; those figures are computed in
-`tests/test_simulation.py` (`test_media4_conclusion_survives_full_costs`), not
-by `sell_or_wait.py`. The probability that waiting beats selling depends on
-these figures, so it should not be read as a recommendation.
+report of Dairy Australia / AFIA) and do not cover southern regions.
+`sell_or_wait.py` reports two cost cases, labelled FEED ONLY and FULL COSTS
+(uncertain gain, interest and mortality, see Key findings): the pasture median
+is A$51 with feed only and about A$0 with full costs, the feedlot median A$157
+and A$106. The charts show the feed-only case. The probability that waiting
+beats selling depends on these figures, so it should not be read as a
+recommendation.
 
 ## Limitations
 
@@ -178,10 +178,9 @@ these figures, so it should not be read as a recommendation.
   rise during that period. Overlapping 8-week windows are not independent, and
   the changes are drawn without regard to the season or the current price
   level. Windows that start or end in the year-end break are lost.
-- `sell_or_wait.py` costs only the feed (no interest, mortality, freight or
-  commissions) and keeps the weight gain fixed in each scenario. The
-  fuller-cost check covers interest, mortality and gain, but not freight or
-  commissions.
+- Neither cost case in `sell_or_wait.py` includes freight or commissions.
+  The feed-only case also keeps the weight gain fixed, and
+  `sell_or_wait_compare.py` uses the feed-only case.
 
 ## Next steps
 

@@ -126,8 +126,15 @@ def readme_figures():
         r"pasture scenario, but the 10th percentile was a loss of A\$(\d+) and A\$(\d+)", text)
     assert match, "README key finding 2 no longer has the expected sentence"
     feed_med, past_med, feed_p10, past_p10 = map(int, match.groups())
-    return {"feedlot": {"median": feed_med, "p10": -feed_p10},
-            "pasture": {"median": past_med, "p10": -past_p10}}
+    full = re.search(
+        r"the feedlot median falls to A\$(-?\d+) \(waiting wins (\d+)%\) and the "
+        r"pasture median to about A\$0 \(A\$(-?\d+), waiting wins (\d+)%\)", text)
+    assert full, "README key finding 2 no longer has the expected full-cost sentence"
+    feed_full, feed_win, past_full, past_win = map(int, full.groups())
+    return {"feedlot": {"median": feed_med, "p10": -feed_p10,
+                        "full_median": feed_full, "full_win": feed_win},
+            "pasture": {"median": past_med, "p10": -past_p10,
+                        "full_median": past_full, "full_win": past_win}}
 
 
 @pytest.mark.db
@@ -137,9 +144,11 @@ def test_media1_readme_figures_are_reproduced(prices, key):
     expected = readme_figures()[key]
     sc = s.SCENARIOS[key]
     last = prices.dropna().index.max()
-    margins = s.simulate_margin(prices.loc[last], s.historical_changes(prices, H),
-                                sc["live_gain"], sc["feed_cost"])
-    got = {"median": np.median(margins), "p10": np.percentile(margins, 10)}
+    changes = s.historical_changes(prices, H)
+    margins = s.simulate_margin(prices.loc[last], changes, sc["live_gain"], sc["feed_cost"])
+    full = s.simulate_full_cost_margin(prices.loc[last], changes, sc)
+    got = {"median": np.median(margins), "p10": np.percentile(margins, 10),
+           "full_median": np.median(full), "full_win": 100 * (full > 0).mean()}
     for stat, value in expected.items():
         assert round(got[stat]) == pytest.approx(value, abs=2), (
             f"{key} {stat}: README {value}, code {got[stat]:.0f}")
@@ -215,25 +224,55 @@ def test_media3_price_level_does_not_change_distribution(prices):
     assert p > 0.05, f"high-price median {high.median():+.1%} vs all {ch.median():+.1%} (p={p:.3f})"
 
 
+FULL_COST_ASSUMPTIONS = {"feedlot": (1.6, 2.4), "pasture": (0.25, 0.75)}
+
+
 @pytest.mark.db
 @pytest.mark.parametrize("key", list(s.SCENARIOS))
-def test_media4_conclusion_survives_full_costs(prices, key):
-    """MEDIA 4 - sell_or_wait.py:125-126, 160-162: only feed is costed and the
-    gain is fixed. Add uncertain gain (pasture 0.25-0.75 kg/day, feedlot
-    1.6-2.4), 7%/year interest and 1% mortality: the median must stay > 0."""
+def test_media4_program_computes_full_costs(prices, key):
+    """MEDIA 4 - the full-cost case is computed by sell_or_wait.py.
+
+    Why this test changed: it used to compute the full costs itself and
+    assert that the median stayed above 0. The audit showed that is false for
+    pasture (the median is about A$0), so the old test could only pass by
+    bending the code. The full costs now live in
+    sell_or_wait.simulate_full_cost_margin, and this test checks that the
+    program computes them as documented (uncertain gain, 7% a year interest,
+    1% mortality, same price draws as the feed-only case). Whatever the
+    median turns out to be, the program reports it, and test_media1 checks
+    that the README quotes it."""
     sc = s.SCENARIOS[key]
-    rng = np.random.default_rng(0)
-    last = prices.dropna().index.max()
-    p_now = prices.loc[last]
-    changes = s.historical_changes(prices, H).to_numpy()
-    drawn = rng.choice(changes, s.N_SIMULATIONS)
-    lo, hi = (0.25, 0.75) if key == "pasture" else (1.6, 2.4)
-    gain = rng.uniform(lo, hi, s.N_SIMULATIONS)
+    assert sc["gain_range"] == FULL_COST_ASSUMPTIONS[key]
+    assert (s.INTEREST_RATE, s.MORTALITY) == (0.07, 0.01)
+
+    p_now = prices.loc[prices.dropna().index.max()]
+    changes = s.historical_changes(prices, H)
+    rng = np.random.default_rng(s.RNG_SEED)
+    drawn = rng.choice(changes.to_numpy(), s.N_SIMULATIONS)
+    gain = rng.uniform(*FULL_COST_ASSUMPTIONS[key], s.N_SIMULATIONS)
     sell_now = p_now / 100 * s.LIVE_WEIGHT_KG
-    margin = margin_at(p_now, drawn, gain, sc["feed_cost"])
-    margin -= sell_now * 0.07 * s.HORIZON_DAYS / 365  # interest
-    margin -= 0.01 * sell_now                          # mortality
-    assert np.median(margin) > 0, f"{key}: median A${np.median(margin):.0f}, P(win) {(margin > 0).mean():.0%}"
+    expected = margin_at(p_now, drawn, gain, sc["feed_cost"])
+    expected -= sell_now * 0.07 * s.HORIZON_DAYS / 365   # interest
+    expected -= 0.01 * sell_now                           # mortality
+
+    got = s.simulate_full_cost_margin(p_now, changes, sc)
+    np.testing.assert_allclose(got, expected)
+    # Same price draws as the feed-only case: with full costs, waiting never
+    # pays more than with feed only plus the best possible gain.
+    feed_only_best = s.simulate_margin(p_now, changes, sc["gain_range"][1], sc["feed_cost"])
+    assert (got <= feed_only_best + 1e-9).all()
+
+
+@pytest.mark.db
+def test_media4_output_labels_both_cost_cases(prices, monkeypatch, capsys, tmp_path):
+    """MEDIA 4 - the printed report shows both cases, labelled, per scenario."""
+    monkeypatch.setattr(s, "OUTPUT_DIR", tmp_path)  # charts go to a temp folder
+    s.main()
+    out = capsys.readouterr().out
+    assert "Neither case includes freight or commissions" in out
+    for sc in s.SCENARIOS.values():
+        block = out.split(f"Scenario: {sc['label']}")[1].split("Scenario:")[0]
+        assert "FEED ONLY (gain" in block and "FULL COSTS (gain" in block
 
 
 @pytest.mark.db
