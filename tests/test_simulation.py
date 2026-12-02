@@ -352,15 +352,55 @@ def test_media4_output_labels_both_cost_cases(report):
         assert "FEED ONLY (gain" in block and "FULL COSTS (gain" in block
 
 
+# Why the MEDIA 9 tests changed: the old test demanded that every start week
+# of the year keep at least 80% of the typical number of windows. That is
+# false (the year-end break leaves start weeks 44-45 and 52-1 with 0-3
+# windows), and making it pass meant changing the data. We chose instead
+# (option B) to keep the data and have sell_or_wait.py report the season
+# coverage of the decision and mark LOW CONFIDENCE when it is thin. These
+# tests check that the program reports the count and the mark, and that the
+# mark fires where windows are lost.
+
+def test_media9_season_counts_wrap_around_the_year():
+    """Week 1 is next to week 52: windows that started in late December
+    count for a decision in early January."""
+    starts = pd.DatetimeIndex(["2020-12-21", "2021-12-20", "2022-06-06"])  # weeks 52, 51, 23
+    counts = s.season_counts(pd.Series(0.0, index=starts))
+    assert counts[1] == 2 and counts[52] == 2 and counts[23] == 1 and counts[10] == 0
+
+
 @pytest.mark.db
-def test_media9_year_end_windows_are_not_lost(prices):
-    """MEDIA 9 - sell_or_wait.py:98, 110: incomplete weeks are dropped, so
-    windows that start or end at year end vanish."""
+def test_media9_report_shows_count_and_mark(report, prices):
+    """The printed report states the count, the typical count and the mark
+    for the decision week, and they agree with season_coverage."""
+    match = re.search(r"Season coverage: (\d+) historical windows started within \+/-2 weeks "
+                      r"of week (\d+) \(typical (\d+)\): (normal|LOW CONFIDENCE)", report)
+    assert match, "sell_or_wait.py no longer reports the season coverage"
+    count, week, typical, mark = match.groups()
+    last = prices.dropna().index.max()
+    expected = s.season_coverage(s.historical_changes(prices, H), last)
+    assert int(week) == s.week_of_year([last])[0]
+    assert (int(count), int(typical)) == (expected[0], round(expected[1]))
+    assert (mark == "LOW CONFIDENCE") == expected[2]
+
+
+@pytest.mark.db
+def test_media9_low_confidence_fires_where_windows_are_lost(prices, capsys):
+    """Every decision week whose own start week lost windows to the
+    year-end break (fewer than 80% of the typical count) is marked, and the
+    mark follows the documented threshold for all 52 weeks."""
     ch = s.historical_changes(prices, H)
-    per_week = (ch.groupby(ch.index.isocalendar().week.astype(int)).size()
-                .reindex(range(1, 53), fill_value=0))
-    assert per_week.min() >= 0.8 * per_week.median(), (
-        f"fewest windows: {per_week.sort_values().head(5).to_dict()} (median {per_week.median():.0f})")
+    own = pd.Series(s.week_of_year(ch.index)).value_counts().reindex(range(1, 53), fill_value=0)
+    counts = s.season_counts(ch)
+    for week in range(1, 53):
+        date = pd.Timestamp.fromisocalendar(2025, week, 1)
+        count, typical, low = s.season_coverage(ch, date)
+        assert count == counts[week]
+        assert low == (count < s.LOW_CONFIDENCE_SHARE * typical)
+        if own[week] < 0.8 * own.median():
+            assert low, f"week {week} lost windows ({own[week]}) but is not marked"
+    s.print_season_coverage(ch, pd.Timestamp.fromisocalendar(2025, 45, 1))
+    assert "LOW CONFIDENCE" in capsys.readouterr().out
 
 
 def test_baja7_compare_reuses_the_main_loader():
