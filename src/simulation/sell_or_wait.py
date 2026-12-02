@@ -4,8 +4,13 @@ The forecasting models did not beat a naive baseline, so instead of
 predicting the price we measure how much it has historically moved over
 the decision horizon, and ask whether waiting is likely to pay off.
 
+The animal is valued with the National Heavy Steer Indicator (MLA indicator 4):
+grown steers bought by processors, quoted in c/kg of LIVE weight. This fits a
+480 kg animal better than the EYCI (young cattle, c/kg of carcass weight), and
+it removes the need for a dressing percentage.
+
 Method (empirical bootstrap):
-1. Take the latest EYCI price.
+1. Take the latest heavy steer price.
 2. Collect the historical percentage changes over the horizon.
 3. Draw 10,000 of them at random and apply each to today's price.
 4. Compare revenue from selling now against waiting, after feed costs.
@@ -18,7 +23,7 @@ Two waiting scenarios are compared:
   about 0.25-0.75 kg/day, very uncertain) and the hay cost from the Dairy
   Australia / AFIA hay report. These sources do not cover southern regions.
 
-The carcass weight and the dressing percentage are ASSUMPTIONS in both.
+The live weight of the animal is an ASSUMPTION in both scenarios.
 """
 
 from pathlib import Path
@@ -40,8 +45,10 @@ HISTORY_START = "2010-01-01"   # only changes from this date onwards are used
 N_SIMULATIONS = 10_000
 RNG_SEED = 42                  # fixed seed makes the results reproducible
 
-CARCASS_WEIGHT_KG = 250.0      # ASSUMPTION: carcass weight per animal today
-DRESSING_PERCENTAGE = 0.52     # ASSUMPTION: carcass weight as share of live weight
+LIVE_WEIGHT_KG = 480.0         # ASSUMPTION: live weight per animal today
+# Only used by sell_or_wait_compare.py, to value the same animal with the EYCI
+# (a carcass-weight price). The main simulation does not need it.
+DRESSING_PERCENTAGE = 0.52
 
 # Base case of each scenario: live-weight gain (kg/day) and feed cost (A$/day).
 SCENARIOS = {
@@ -55,9 +62,10 @@ SOURCE_NOTE = "Source: Meat & Livestock Australia (NLRS). Reproduced courtesy of
 def load_weekly_prices(con):
     """Return one EYCI price per week on a complete weekly calendar.
 
-    Only complete weeks (7 days of price) are kept. Missing weeks, such as
-    the year-end break, stay empty (NaN) and are never filled with
-    invented prices, so shifting N rows always means N real weeks.
+    Kept because sell_or_wait_compare.py imports it. Only complete weeks
+    (7 days of price) are kept. Missing weeks, such as the year-end break,
+    stay empty (NaN) and are never filled with invented prices, so shifting
+    N rows always means N real weeks.
     """
     prices = con.execute("""
         SELECT week_start, eyci_price
@@ -67,6 +75,27 @@ def load_weekly_prices(con):
     """).df()
     prices["week_start"] = pd.to_datetime(prices["week_start"])
     prices = prices.set_index("week_start")["eyci_price"]
+    full_index = pd.date_range(prices.index.min(), prices.index.max(), freq="W-MON")
+    return prices.reindex(full_index)
+
+
+def load_heavy_steer_weekly(con):
+    """Return one heavy steer price per week on a complete weekly calendar.
+
+    Each week takes the value of its latest day (arg_max). Only complete weeks
+    (7 days of data) are kept. Missing weeks stay empty (NaN) and are never
+    filled, so shifting N rows always means N real weeks.
+    """
+    df = con.execute("""
+        SELECT CAST(date_trunc('week', calendar_date) AS DATE) AS week_start,
+               arg_max(indicator_value, calendar_date) AS price,
+               COUNT(*) AS days
+        FROM raw_mla_heavy_steer_daily
+        GROUP BY week_start
+        ORDER BY week_start
+    """).df()
+    df["week_start"] = pd.to_datetime(df["week_start"])
+    prices = df[df["days"] == 7].set_index("week_start")["price"]
     full_index = pd.date_range(prices.index.min(), prices.index.max(), freq="W-MON")
     return prices.reindex(full_index)
 
@@ -82,21 +111,19 @@ def historical_changes(prices, weeks):
 
 
 def waiting_economics(live_gain, feed_cost_per_day):
-    """Return the weights and the feed cost of waiting.
+    """Return the live weights and the feed cost of waiting.
 
     Args:
         live_gain: Live-weight gain per animal per day, in kg.
         feed_cost_per_day: Feed cost per animal per day, in AUD.
 
     Returns:
-        A tuple (current carcass weight, carcass weight after waiting,
-        total feed cost over the waiting period).
+        A tuple (live weight today, live weight after waiting, total feed
+        cost over the waiting period). No dressing percentage is needed
+        because the price is quoted per kg of live weight.
     """
-    # Live weight gain is converted to carcass weight with the dressing
-    # percentage, because the EYCI is quoted per kg of carcass weight.
-    carcass_gain = live_gain * HORIZON_DAYS * DRESSING_PERCENTAGE
-    future_weight = CARCASS_WEIGHT_KG + carcass_gain
-    return CARCASS_WEIGHT_KG, future_weight, feed_cost_per_day * HORIZON_DAYS
+    future_weight = LIVE_WEIGHT_KG + live_gain * HORIZON_DAYS
+    return LIVE_WEIGHT_KG, future_weight, feed_cost_per_day * HORIZON_DAYS
 
 
 def break_even_change(price_now, live_gain, feed_cost_per_day):
@@ -114,7 +141,7 @@ def simulate_margin(price_now, changes, live_gain, feed_cost_per_day):
     """Simulate the extra money per animal from waiting instead of selling.
 
     Args:
-        price_now: Latest price in cents per kg of carcass weight.
+        price_now: Latest price in cents per kg of live weight.
         changes: Historical price changes over the horizon (fractions).
         live_gain: Live-weight gain per animal per day, in kg.
         feed_cost_per_day: Feed cost per animal per day, in AUD.
@@ -140,7 +167,7 @@ def print_grid(title, price_now, changes, gains, costs):
 
     Args:
         title: Heading of the table.
-        price_now: Latest price in cents per kg of carcass weight.
+        price_now: Latest price in cents per kg of live weight.
         changes: Historical price changes over the horizon.
         gains: Live-weight gains to try (kg/day).
         costs: Feed costs to try (A$/day).
@@ -175,8 +202,8 @@ def plot_fan_chart(prices, last_week, path):
     ax.fill_between(dates, band(0.10), band(0.90), alpha=0.25, label="10-90% range")
     ax.fill_between(dates, band(0.25), band(0.75), alpha=0.40, label="25-75% range")
     ax.plot(dates, band(0.50), linewidth=2, label="Median")
-    ax.set_title(f"EYCI price: historical range of outcomes over {HORIZON_WEEKS} weeks")
-    ax.set_ylabel("Price (c/kg carcass weight)")
+    ax.set_title(f"Heavy steer price: historical range of outcomes over {HORIZON_WEEKS} weeks")
+    ax.set_ylabel("Price (c/kg live weight)")
     ax.legend()
     fig.text(0.01, 0.01, SOURCE_NOTE, fontsize=6)
     fig.autofmt_xdate()
@@ -201,7 +228,8 @@ def plot_scenarios(margins, path):
                  f"(median A${np.median(margin):.0f})")
         ax.hist(margin, bins=bins, alpha=0.55, label=label)
     ax.axvline(0, linewidth=2, linestyle="--", color="black", label="Break-even")
-    ax.set_title(f"Waiting {HORIZON_WEEKS} weeks vs selling now, by scenario (assumed weights)")
+    ax.set_title(f"Waiting {HORIZON_WEEKS} weeks vs selling now, by scenario "
+                 f"({LIVE_WEIGHT_KG:.0f} kg live, heavy steer price)")
     ax.set_xlabel("AUD per animal gained (+) or lost (-) by waiting")
     ax.set_ylabel("Number of simulations")
     ax.legend()
@@ -213,17 +241,20 @@ def plot_scenarios(margins, path):
 def main():
     """Run both scenarios, print the results and save the two charts."""
     con = duckdb.connect(str(DB_PATH), read_only=True)
-    prices = load_weekly_prices(con)
+    prices = load_heavy_steer_weekly(con)
     last_week = prices.dropna().index.max()
     price_now = prices.loc[last_week]
     changes = historical_changes(prices, HORIZON_WEEKS)
+    # The last five years, to see how much the history window matters.
+    recent = changes[changes.index >= changes.index.max() - pd.DateOffset(years=5)]
 
-    print(f"Latest price: {price_now:.1f} c/kg (week of {last_week.date()})")
+    print(f"Heavy steer indicator: latest price {price_now:.1f} c/kg live weight "
+          f"(week of {last_week.date()})")
+    print(f"Animal: {LIVE_WEIGHT_KG:.0f} kg live, worth A${price_now / 100 * LIVE_WEIGHT_KG:,.0f} today")
     print(f"Historical {HORIZON_WEEKS}-week changes used: {len(changes)} "
           f"(since {HISTORY_START})")
     print(f"Typical change: 10th pct {changes.quantile(0.10):+.1%}, "
           f"median {changes.median():+.1%}, 90th pct {changes.quantile(0.90):+.1%}")
-    print(f"Assumptions: carcass {CARCASS_WEIGHT_KG:.0f} kg, dressing {DRESSING_PERCENTAGE:.0%}")
 
     margins = {}
     for key, s in SCENARIOS.items():
@@ -238,6 +269,13 @@ def main():
         print(f"    Median:          {np.median(margin):8.0f}")
         print(f"    90th percentile: {np.quantile(margin, 0.90):8.0f}")
         print(f"    Probability that waiting beats selling now: {(margin > 0).mean():.0%}")
+
+        # Same scenario, but sampling only the last five years of changes.
+        recent_margin = simulate_margin(price_now, recent, s["live_gain"], s["feed_cost"])
+        print(f"  Last five years only ({len(recent)} windows): "
+              f"10th pct {np.quantile(recent_margin, 0.10):.0f}, "
+              f"median {np.median(recent_margin):.0f}, "
+              f"P(waiting wins) {(recent_margin > 0).mean():.0%}")
 
     print_grid("Sensitivity, pasture + hay (the most uncertain scenario):",
                price_now, changes, gains=[0.25, 0.5, 0.75], costs=[0.0, 1.2, 2.0, 3.0])
