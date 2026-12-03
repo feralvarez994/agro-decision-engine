@@ -20,7 +20,7 @@ CURRENT_URL = "https://www.rba.gov.au/statistics/tables/csv/f11.1-data.csv"
 # an older snapshot of the RBA page, so some may no longer exist.
 HIST_NAMES = [
     "1999-2002", "2003-2006", "2007-2009", "2010-2013",
-    "2014-2017", "2018-2022", "2018-current",
+    "2014-2017", "2018-2022",
 ]
 
 

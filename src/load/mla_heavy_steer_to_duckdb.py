@@ -118,12 +118,14 @@ def main():
     print(f"  Correlation of the two series of changes: {both['heavy'].corr(both['eyci']):.2f}")
 
     # The same comparison by period, to see whether the regimes differ.
+    # The last period has no end date, so it keeps every new year of data.
     print("\nStandard deviation and median of the changes, by period:")
     for start, end in [(HISTORY_START, "2015-12-31"), ("2016-01-01", "2020-12-31"),
-                       ("2021-01-01", "2026-12-31")]:
+                       ("2021-01-01", None)]:
         h = heavy_changes[start:end]
         e = eyci_changes[start:end]
-        print(f"  {start[:4]}-{end[:4]}: heavy std {h.std():.1%}, median {h.median():+.1%} | "
+        last_year = end[:4] if end else str(h.index.max().year)
+        print(f"  {start[:4]}-{last_year}: heavy std {h.std():.1%}, median {h.median():+.1%} | "
               f"EYCI std {e.std():.1%}, median {e.median():+.1%}")
 
 
