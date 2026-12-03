@@ -22,7 +22,10 @@ Method (empirical bootstrap):
    gives an interval for it, and the output says when it crosses 0.
 6. Report how many historical windows started near the decision's week of
    the year, and mark LOW CONFIDENCE when the year-end break left few.
-7. State a decision rule per scenario, with full costs: the price change
+7. Show a season stress test: the same margins from only the windows that
+   started near the decision's week of the year, with the interval of the
+   seasonal difference, labelled as not established when it crosses 0.
+8. State a decision rule per scenario, with full costs: the price change
    waiting needs to break even, the A$ value of each point of change, and
    the cost of each kg gained against what a kg is worth today.
 
@@ -351,17 +354,17 @@ def week_of_year(dates):
     return np.minimum(pd.DatetimeIndex(dates).isocalendar().week.to_numpy().astype(int), 52)
 
 
+def in_season(dates, week):
+    """Return True for each date whose week of the year is within
+    SEASON_WEEKS of `week` (the year wraps: week 1 is next to week 52)."""
+    distance = np.abs(week_of_year(dates) - week)
+    return np.minimum(distance, 52 - distance) <= SEASON_WEEKS
+
+
 def season_counts(changes):
     """Return, for each decision week 1-52, how many historical windows
-    started within SEASON_WEEKS weeks of it (the year wraps: week 1 is next
-    to week 52)."""
-    start_weeks = week_of_year(changes.index)
-    counts = {}
-    for week in range(1, 53):
-        distance = np.abs(start_weeks - week)
-        distance = np.minimum(distance, 52 - distance)
-        counts[week] = int((distance <= SEASON_WEEKS).sum())
-    return pd.Series(counts)
+    started within SEASON_WEEKS weeks of it."""
+    return pd.Series({week: int(in_season(changes.index, week).sum()) for week in range(1, 53)})
 
 
 def season_coverage(changes, decision_date):
@@ -375,6 +378,68 @@ def season_coverage(changes, decision_date):
     count = int(counts[week_of_year([decision_date])[0]])
     typical = float(counts.median())
     return count, typical, count < LOW_CONFIDENCE_SHARE * typical
+
+
+def season_changes(changes, decision_date):
+    """Return the historical changes that started within SEASON_WEEKS weeks
+    of the decision's week of the year: the sample of the season stress test."""
+    return changes[in_season(changes.index, week_of_year([decision_date])[0])]
+
+
+def season_difference(changes, decision_date, reps=BOOTSTRAP_REPS, seed=BOOTSTRAP_SEED):
+    """Return (difference, low, high): the median change of the season sample
+    minus the median change of all windows, and its INTERVAL interval.
+
+    Block bootstrap by calendar year, as median_interval: each replicate
+    draws years with replacement and recomputes both medians from them.
+    """
+    week = week_of_year([decision_date])[0]
+    values = changes.to_numpy()
+    seasonal = in_season(changes.index, week)
+    years = changes.index.year
+    blocks = [(values[years == y], seasonal[years == y]) for y in np.unique(years)]
+    rng = np.random.default_rng(seed)
+    differences = []
+    for _ in range(reps):
+        picked = rng.integers(len(blocks), size=len(blocks))
+        sample = np.concatenate([blocks[i][0] for i in picked])
+        mask = np.concatenate([blocks[i][1] for i in picked])
+        if mask.any():
+            differences.append(np.median(sample[mask]) - np.median(sample))
+    tail = (1 - INTERVAL) / 2 * 100
+    low, high = np.percentile(differences, [tail, 100 - tail])
+    point = np.median(values[seasonal]) - np.median(values)
+    return float(point), float(low), float(high)
+
+
+def robustness_verdict(pooled_median, pooled_interval, season_median, season_interval):
+    """Compare the pooled result with the season stress test, in words."""
+    pooled = interval_verdict(*pooled_interval)
+    season = interval_verdict(*season_interval)
+    if pooled == season == "above 0":
+        return "robust: the median is above 0 in both"
+    if pooled_median > 0 and season_median > 0:
+        return "the median stays positive, but its sign is not established in the stress test"
+    if pooled_median > 0 >= season_median:
+        return "the median turns negative in the stress test"
+    return "the median is not positive in the pooled history or in the stress test"
+
+
+def print_season_stress_header(changes, decision_date):
+    """Print the season stress test of the price changes, and say that the
+    seasonal difference is not established when its interval crosses 0.
+    Returns "established" or "NOT established"."""
+    week = week_of_year([decision_date])[0]
+    sample = season_changes(changes, decision_date)
+    point, low, high = season_difference(changes, decision_date)
+    established = "established" if low > 0 or high < 0 else "NOT established"
+    print(f"SEASON STRESS TEST: changes that started within +/-{SEASON_WEEKS} weeks of week {week} "
+          f"have median {sample.median():+.1%} (n={len(sample)}, "
+          f"{sample.index.year.nunique()} years) against {changes.median():+.1%} for all weeks; "
+          f"{INTERVAL:.0%} interval of the difference {100 * low:+.1f} to {100 * high:+.1f} pp: "
+          f"the seasonal pattern is {established}. The pooled result is the headline; the "
+          f"stress test shows what changes if the pattern is real.")
+    return established
 
 
 def print_season_coverage(changes, decision_date):
@@ -481,6 +546,8 @@ def main():
     print(f"Typical change: 10th pct {changes.quantile(0.10):+.1%}, "
           f"median {changes.median():+.1%}, 90th pct {changes.quantile(0.90):+.1%}")
     print_season_coverage(changes, last_week)
+    season_status = print_season_stress_header(changes, last_week)
+    season = season_changes(changes, last_week)
 
     interest, mortality = holding_costs(price_now)
     print(f"\nTwo cost cases per scenario (AUD per animal, waiting {HORIZON_WEEKS} weeks):")
@@ -526,6 +593,21 @@ def main():
                   f"uncertainty of the median {low_ci:.0f} to {high_ci:.0f} "
                   f"({interval_verdict(low_ci, high_ci)}), "
                   f"P(waiting wins) {(recent_margin > 0).mean():.0%}")
+
+        # Season stress test: only the windows of the decision's season.
+        print(f"  SEASON STRESS TEST, only the {len(season)} windows of this season "
+              f"(pattern {season_status}, see above):")
+        for name, margin_of in (("FEED ONLY", feed_only), ("FULL COSTS", full_costs)):
+            season_margin = margin_of(season)
+            low_ci, high_ci = median_interval(season, margin_of)
+            print(f"    {name:10s} median {np.median(season_margin):4.0f}, "
+                  f"uncertainty of the median {low_ci:.0f} to {high_ci:.0f} "
+                  f"({interval_verdict(low_ci, high_ci)}), "
+                  f"P(waiting wins) {(season_margin > 0).mean():.0%}")
+        verdict = robustness_verdict(np.median(full), median_interval(changes, full_costs),
+                                     np.median(full_costs(season)),
+                                     median_interval(season, full_costs))
+        print(f"  Robustness, full costs: {verdict}.")
 
     print_grid("Sensitivity, pasture + hay (the most uncertain scenario):",
                price_now, changes, gains=[0.25, 0.5, 0.75], costs=[0.0, 1.2, 2.0, 3.0])

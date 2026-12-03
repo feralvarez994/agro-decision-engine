@@ -229,8 +229,8 @@ def test_media2_report_flags_every_interval_that_crosses_0(report):
     pattern = (r"uncertainty of the median(?: \(90%, not the range of outcomes\):)? "
                r"(-?\d+) to (-?\d+),? \(?(above 0|below 0|CROSSES 0)")
     found = re.findall(pattern, report)
-    # two scenarios x two cost cases x (all history, last five years)
-    assert len(found) == 8, report
+    # two scenarios x two cost cases x (all history, last five years, season stress test)
+    assert len(found) == 12, report
     for low, high, verdict in found:
         assert s.interval_verdict(int(low), int(high)).startswith(verdict)
 
@@ -439,6 +439,59 @@ def test_report_prints_the_decision_rule_of_each_scenario(report, prices):
 
 
 # --------------------------------------------------------------------------
+# Season stress test (critic review, option 1)
+# --------------------------------------------------------------------------
+
+def synthetic_changes(shift, seed=3):
+    """16 years of weekly changes with year-level noise; weeks 46-50 shifted."""
+    rng = np.random.default_rng(seed)
+    weeks = pd.date_range("2010-01-04", "2025-12-29", freq="W-MON")
+    year_level = {y: rng.normal(0, 0.01) for y in range(2010, 2026)}
+    values = [year_level[d.year] + rng.normal(0, 0.03) for d in weeks]
+    changes = pd.Series(values, index=weeks)
+    in_season = np.isin(s.week_of_year(weeks), range(46, 51))
+    changes[in_season] += shift
+    return changes
+
+
+@pytest.mark.parametrize("shift, established", [(-0.06, True), (0.0, False)])
+def test_season_difference_detects_a_real_shift_only(shift, established):
+    decision = pd.Timestamp("2025-11-24")           # ISO week 48
+    point, low, high = s.season_difference(synthetic_changes(shift), decision)
+    assert low <= point <= high
+    assert (low > 0 or high < 0) == established
+
+
+@pytest.mark.parametrize("pooled, season, verdict", [
+    ((100, (50, 150)), (80, (10, 150)), "robust"),
+    ((100, (50, 150)), (40, (-10, 90)), "stays positive"),
+    ((100, (50, 150)), (-20, (-80, 40)), "turns negative"),
+    ((-5, (-30, 20)), (-20, (-80, 40)), "not positive"),
+])
+def test_robustness_verdict(pooled, season, verdict):
+    assert verdict in s.robustness_verdict(pooled[0], pooled[1], season[0], season[1])
+
+
+@pytest.mark.db
+def test_report_shows_the_season_stress_test(report, prices):
+    """The header states the seasonal difference and whether it is
+    established, consistently with its interval; every scenario has a stress
+    block and a robustness line."""
+    match = re.search(r"SEASON STRESS TEST: .*interval of the difference ([+-]\d+\.\d) to "
+                      r"([+-]\d+\.\d) pp: the seasonal pattern is (NOT established|established)",
+                      report)
+    assert match, report
+    low, high, status = float(match.group(1)), float(match.group(2)), match.group(3)
+    assert (status == "established") == (low > 0 or high < 0)
+    last = prices.dropna().index.max()
+    point, lo, hi = s.season_difference(s.historical_changes(prices, H), last)
+    assert (round(100 * lo, 1), round(100 * hi, 1)) == (low, high)
+    assert report.count(f"SEASON STRESS TEST, only the") == 2
+    assert report.count(f"(pattern {status}, see above)") == 2
+    assert report.count("Robustness, full costs:") == 2
+
+
+# --------------------------------------------------------------------------
 # Risk figures (critic review, option 3)
 # --------------------------------------------------------------------------
 
@@ -458,7 +511,11 @@ def test_report_prints_risk_figures_and_labels_the_interval(report):
     for label in ("Average of the worst 10%:", "Mean:", "Probability of losing more than A$"):
         assert report.count(label) == 4, label        # 2 scenarios x 2 cost cases
     assert report.count("not the range of outcomes") >= 4
-    assert "90% interval " not in report.replace("Uncertainty of the median: 90% interval", "")
+    # The only "90% interval" left are the header's definition and the
+    # interval of the seasonal difference, which are labelled as such.
+    rest = (report.replace("Uncertainty of the median: 90% interval", "")
+            .replace("90% interval of the difference", ""))
+    assert "90% interval " not in rest
 
 
 def test_baja7_compare_reuses_the_main_loader():
