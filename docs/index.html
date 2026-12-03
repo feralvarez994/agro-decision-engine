@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sell now or wait? A case study in honest uncertainty for cattle prices</title>
+<meta name="description" content="A decision-support prototype for Australian cattle producers, built on public climate, market and exchange-rate data.">
+<style>
+  :root {
+    --bg: #fbfaf7; --fg: #1f2328; --muted: #59636e; --rule: #e3e0d8;
+    --card: #ffffff; --accent: #1f6f5c; --accent-soft: #e6f2ee; --warn-soft: #fdf3e1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181c; --fg: #e6e8eb; --muted: #9aa4ae; --rule: #2c3238;
+      --card: #1c2025; --accent: #6cc4a8; --accent-soft: #1b2b27; --warn-soft: #2b2418;
+    }
+    figure img { background: #fff; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  main, header > div, footer > div { max-width: 46rem; margin: 0 auto; padding: 0 1.15rem; }
+  header { border-bottom: 1px solid var(--rule); padding: 2.6rem 0 2rem; }
+  .eyebrow { color: var(--accent); font-weight: 600; font-size: .85rem; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 .5rem; }
+  h1 { font-size: clamp(1.65rem, 5.5vw, 2.35rem); line-height: 1.2; margin: 0 0 .9rem; }
+  .lede { font-size: 1.1rem; color: var(--muted); margin: 0; }
+  h2 { font-size: 1.35rem; margin: 2.8rem 0 .8rem; padding-top: .2rem; }
+  h3 { font-size: 1.05rem; margin: 1.6rem 0 .4rem; }
+  p, li { margin: 0 0 .8rem; }
+  ul { padding-left: 1.2rem; }
+  a { color: var(--accent); text-underline-offset: 2px; }
+  code { font-size: .88em; background: var(--accent-soft); padding: .05em .3em; border-radius: 4px; overflow-wrap: anywhere; }
+  .n { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .8rem; margin: 1.6rem 0 0; }
+  .card { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: .9rem 1rem; }
+  .card .big { display: block; font-size: 1.5rem; font-weight: 700; line-height: 1.25; }
+  .card p { margin: .3rem 0 0; font-size: .92rem; color: var(--muted); }
+  .note { background: var(--warn-soft); border-radius: 8px; padding: .8rem 1rem; font-size: .95rem; }
+  figure { margin: 1.4rem 0; }
+  figure img { width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 8px; display: block; }
+  figcaption { font-size: .88rem; color: var(--muted); margin-top: .45rem; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; margin: .4rem 0 1rem; }
+  th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--rule); }
+  th { font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  .links { list-style: none; padding: 0; display: grid; gap: .5rem; }
+  .links a { display: block; background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: .7rem .9rem; text-decoration: none; }
+  .links span { display: block; color: var(--muted); font-size: .88rem; }
+  footer { border-top: 1px solid var(--rule); margin-top: 3rem; padding: 1.6rem 0 2.4rem; font-size: .88rem; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <p class="eyebrow">Case study &middot; Australian cattle markets</p>
+    <h1>Sell now or wait eight weeks? Measuring the uncertainty instead of pretending to predict it</h1>
+    <p class="lede">A decision-support prototype for cattle producers, built only on public
+      climate, market and exchange-rate data. The forecasting models did not beat a naive
+      baseline, so the project turned to quantifying how uncertain the price is, and what
+      that uncertainty means for the decision.</p>
+    <div class="cards">
+      <div class="card"><span class="big">No model beat &ldquo;no change&rdquo;</span>
+        <p>Climate, US prices and AUD/USD did not improve an 8-week price forecast.</p></div>
+      <div class="card"><span class="big">Feedlot: <span class="n">A$106</span></span>
+        <p>Median gain per animal from waiting 8 weeks, full costs. Waiting wins <span class="n">69%</span> of simulations.</p></div>
+      <div class="card"><span class="big">Pasture: a coin flip</span>
+        <p>Median <span class="n">A$2</span> per animal; waiting wins <span class="n">50%</span> of simulations.</p></div>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<h2 id="problem">The problem</h2>
+<p>A producer with finished cattle often faces the same question: sell now, or keep feeding
+  for a few more weeks and sell later? Waiting adds weight but costs feed, interest and some
+  risk, and the price may move either way. Price forecasts are easy to produce and hard to
+  trust, so the question this project asks is narrower and more useful:
+  <em>how uncertain is the cattle price 8 weeks ahead, and does that uncertainty make waiting worth it?</em></p>
+<p>The prototype uses only public data: no farm-level figures. Where it has to assume
+  something (the animal's weight, the daily gain, interest, mortality) it says so.</p>
+
+<h2 id="approach">The approach</h2>
+<ul>
+  <li><strong>Data pipeline.</strong> Daily climate from SILO for two locations, cattle prices and
+    US market prices from the MLA Statistics API, and the AUD/USD rate from the RBA are
+    downloaded as received, loaded into a local DuckDB database, validated and turned into
+    weekly tables.</li>
+  <li><strong>Forecasting experiments.</strong> Gradient boosting models with climate, US prices and
+    the exchange rate were compared with the naive forecast &ldquo;the price stays the same&rdquo;,
+    on a single train/test split and on rolling yearly evaluations.</li>
+  <li><strong>Decision simulation.</strong> Since the direction of the price could not be
+    predicted, the simulation takes how much the National Heavy Steer Indicator has moved over
+    8 weeks in the past (<span class="n">812 changes since 2010</span>), applies 10,000 random
+    historical changes to the latest price (<span class="n">487.7 c/kg</span> live weight, week of
+    23 November 2026), and values a <span class="n">480 kg</span> animal under two scenarios,
+    feedlot and pasture.</li>
+</ul>
+
+<h2 id="findings">Findings</h2>
+
+<h3>1. The models did not beat the naive baseline</h3>
+<p>Trained on data before 2018 and tested on 2018-2023, with an 8-week gap between the two periods:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Model</th><th class="num">MAE (c/kg)</th><th class="num">vs baseline</th></tr></thead>
+  <tbody>
+    <tr><td>Baseline: price stays the same</td><td class="num"><span class="n">56.3</span></td><td class="num">&ndash;</td></tr>
+    <tr><td>Model without climate</td><td class="num"><span class="n">70.1</span></td><td class="num"><span class="n">+25%</span></td></tr>
+    <tr><td>Model with climate</td><td class="num"><span class="n">64.4</span></td><td class="num"><span class="n">+14%</span></td></tr>
+  </tbody>
+</table>
+</div>
+<p>The rolling yearly evaluation gives the same answer: in 2012-2023 the baseline averaged
+  <span class="n">44.2</span> c/kg against <span class="n">45.5</span> for the best variant, and in
+  2024-2026 <span class="n">56.5</span> against <span class="n">59.6</span>.</p>
+<p class="note">None of these results is out-of-sample: every year up to 2026 was seen while
+  the features and variants were chosen. That bias favours the models, so the negative result
+  is unlikely to reverse. The clean test is the forward forecast log described below.</p>
+
+<h3>2. The range of outcomes matters more than the median</h3>
+<p>Historically the 8-week change of the heavy steer price ranged from
+  <span class="n">-8.0%</span> to <span class="n">+10.7%</span> (10th and 90th percentiles), with a
+  median of <span class="n">+1.1%</span>.</p>
+<figure>
+  <a href="price_fan_chart.png"><img src="price_fan_chart.png" alt="Fan chart of the heavy steer price over the next 8 weeks: the median rises slightly from about 488 c/kg while the 10-90% range widens to roughly 450-540 c/kg." loading="lazy" width="1238" height="700"></a>
+  <figcaption>Historical range of outcomes for the heavy steer price over the next 8 weeks.
+    Source: Meat &amp; Livestock Australia (NLRS). Tap to enlarge.</figcaption>
+</figure>
+<p>With full costs (uncertain daily gain, feed, interest and mortality), waiting 8 weeks had a
+  median of <span class="n">A$106</span> per animal in the feedlot (90% interval of the median
+  <span class="n">A$79 to 133</span>) and about A$0 on pasture (<span class="n">A$2</span>, interval
+  <span class="n">A$-22 to 23</span>). The tails are wide: the 10th percentile was a loss of
+  <span class="n">A$172</span> and <span class="n">A$231</span>, and the average of the worst 10% a
+  loss of <span class="n">A$282 and A$327</span>.</p>
+<figure>
+  <a href="margin_distribution.png"><img src="margin_distribution.png" alt="Histogram of the gain or loss per animal from waiting 8 weeks: the feedlot distribution is centred above break-even, the pasture distribution is centred on it, and both have long tails of losses." loading="lazy" width="1238" height="700"></a>
+  <figcaption>Gain or loss per animal from waiting 8 weeks instead of selling now, full costs.
+    Source: Meat &amp; Livestock Australia (NLRS). Tap to enlarge.</figcaption>
+</figure>
+<p>As a rule, waiting pays only if the price is expected to fall by less than
+  <span class="n">2.7%</span> (feedlot) or to rise by more than <span class="n">1.0%</span>
+  (pasture) in 8 weeks. Counting feed only, the medians are <span class="n">A$157</span> and
+  <span class="n">A$51</span>, and across two price indicators and three history windows the median
+  stayed positive in all 12 variants (<span class="n">A$23-216</span>): the cost assumptions move
+  the answer more than the price data does.</p>
+
+<h3>3. A seasonal pattern that does not hold up</h3>
+<p>For a late-November decision, a season stress test (only the historical windows that started
+  within two weeks of week 48) gives <span class="n">A$49</span> in the feedlot and
+  <span class="n">A$-51</span> on pasture. But the seasonal difference itself is not established:
+  the weakness of late-spring windows comes from 2010-2019 (median change
+  <span class="n">-3.4%</span>) and does not repeat in 2020-2026 (<span class="n">+1.0%</span>).
+  The simulation keeps the pooled result as the headline and shows the season as a stress test.</p>
+
+<h2 id="trust">How I made it trustworthy</h2>
+<p>A prototype that reports a single attractive number is easy to build. Most of the work here
+  went into making each number survive scrutiny.</p>
+<ul>
+  <li><strong>Audit.</strong> The code and methods were audited, with every finding ranked by
+    severity and turned into a test. Critical reviews followed: one stress-testing the
+    assumptions, one asking whether the outputs support an actual decision, and one on
+    statistical methods (overlapping windows, effective sample size, multiple comparisons). Each finding was re-computed independently
+    before being accepted, and the corrections are written up in
+    <a href="https://github.com/feralvarez994/agro-decision-engine/blob/main/docs/critic_review.md">the critic review</a>.
+    One example: the seasonal pattern above was first read as real; a placebo that shuffles
+    the calendar of each year, adjusted for the <span class="n">72 variants</span> tried, showed it
+    was exploratory.</li>
+  <li><strong>Data validation.</strong> A validator reports PASS, WARN or FAIL for every table:
+    duplicates, units, ranges, missing days, freshness, day-to-day price jumps and days priced on
+    very few head of cattle. It found, for example, that the dating of one US price series
+    changes over time, and that a few holiday prices were set by a handful of animals.</li>
+  <li><strong>Tests.</strong> A pytest suite checks the pipeline, the evaluation protocol and the
+    simulation, including that the figures quoted in the README are reproduced by the code and
+    that the statistical methods are calibrated on synthetic data with no effect. Known
+    limitations are recorded as expected failures with their reason, not hidden.</li>
+  <li><strong>A protocol fixed in advance.</strong> Before the first forecast was logged,
+    <a href="https://github.com/feralvarez994/agro-decision-engine/blob/main/docs/forecast_protocol.md">the scoring protocol</a>
+    fixed how forecasts will be scored and what result would lead to adopting or retiring a
+    model, so the rules cannot be fitted to the results.</li>
+  <li><strong>A forward forecast log.</strong> Every week the frozen models write their 8-week
+    forecasts to <a href="https://github.com/feralvarez994/agro-decision-engine/blob/main/forecasts/forecast_log.csv">a versioned log</a>
+    before the outcome exists, with a hash of the model and the git commit that produced them.
+    The script refuses to run on uncommitted code, a failed validation or stale data. The first
+    scores are due in late January 2027.</li>
+</ul>
+
+<h2 id="limits">Limitations and next steps</h2>
+<ul>
+  <li>No result is out-of-sample yet; the forecast log needs several years to separate small
+    differences, because consecutive 8-week forecasts overlap.</li>
+  <li>Climate comes from only two grid points, while the EYCI reflects the whole eastern
+    market. Export volumes and the herd cycle are not used.</li>
+  <li>The simulation assumes the future resembles 2010-2026, including the price rise in that
+    period. The year-end break removes <span class="n">51 of the 863</span> heavy steer 8-week
+    windows, so the price band may be somewhat too narrow.</li>
+  <li>The live weight, the feedlot gain range, interest and mortality are assumptions, and
+    freight and commissions are not included. The results are not a recommendation.</li>
+</ul>
+<p><strong>Next:</strong> score the logged forecasts from January 2027 following the protocol;
+  add more climate locations and rainfall anomalies; replace the assumed weight and published
+  budgets with real farm figures; build a dashboard focused on the distribution of outcomes.</p>
+
+<h2 id="links">Links</h2>
+<ul class="links">
+  <li><a href="https://github.com/feralvarez994/agro-decision-engine">Repository<span>Code, data pipeline, tests and history</span></a></li>
+  <li><a href="https://github.com/feralvarez994/agro-decision-engine/blob/main/README.md">README<span>Full results, assumptions and how to run it</span></a></li>
+  <li><a href="https://github.com/feralvarez994/agro-decision-engine/blob/main/docs/forecast_protocol.md">Forecast protocol<span>How the log will be scored, fixed before the first row</span></a></li>
+  <li><a href="https://github.com/feralvarez994/agro-decision-engine/blob/main/forecasts/forecast_log.csv">Forecast log<span>Weekly 8-week forecasts, written before their outcome</span></a></li>
+</ul>
+
+</main>
+
+<footer>
+  <div>
+    <p><strong>Data sources.</strong>
+      Cattle and US market prices: MLA Statistics API, Meat &amp; Livestock Australia.
+      Reproduced courtesy of Meat &amp; Livestock Australia Limited - www.mla.com.au.
+      Climate: SILO, Queensland Government, licensed under CC BY 4.0
+      (<a href="https://www.longpaddock.qld.gov.au/silo/">longpaddock.qld.gov.au/silo</a>).
+      Exchange rates: Reserve Bank of Australia (RBA), statistical table F11.1 and historical daily files.</p>
+    <p>This is a prototype for discussion. Its figures depend on stated assumptions and are not
+      financial or farm-management advice.</p>
+  </div>
+</footer>
+
+</body>
+</html>
