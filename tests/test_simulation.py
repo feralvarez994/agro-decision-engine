@@ -315,11 +315,22 @@ def test_media2_results_do_not_depend_on_the_seed(prices, monkeypatch):
 @pytest.mark.db
 def test_media3_season_of_decision_has_same_distribution(prices):
     """MEDIA 3 - sell_or_wait.py:109-110: changes from any week of the year are
-    used for a decision taken in late November (ISO weeks 45-50)."""
-    ch = s.historical_changes(prices, H)
-    season = ch[ch.index.isocalendar().week.isin(range(45, 51))]
-    p = mannwhitneyu(season, ch).pvalue
-    assert p > 0.05, f"season median {season.median():+.1%} vs all {ch.median():+.1%} (p={p:.3f})"
+    used for a decision taken in the season of the last complete week.
+
+    Method of src/analysis/season_analysis.py: per year, the mean change of
+    the windows that start within SEASON_WEEKS of the decision's week; the
+    median over years is compared with a placebo that rotates each year's
+    week labels (gaps fixed, two-sided p with +1, five seeds). The years are
+    the units, not the overlapping windows: the former Mann-Whitney on the
+    windows rejected in 58% of placebo seasons (docs/critic_review.md)."""
+    import season_analysis as sa
+    table = sa.year_week_table(prices)
+    week = int(s.week_of_year(pd.DatetimeIndex([prices.dropna().index.max()]))[0])
+    weeks = [(week - 1 + d) % 52 + 1 for d in range(-s.SEASON_WEEKS, s.SEASON_WEEKS + 1)]
+    res = [sa.arc_test(table.to_numpy(), weeks, n_perm=2000, seed=seed) for seed in sa.SEEDS]
+    p = max(r["p_two"] for r in res)
+    assert p > 0.05, (f"start weeks {weeks[0]}-{weeks[-1]}: median over {res[0]['n_years']} years "
+                      f"{res[0]['median']:+.1%}, placebo p {min(r['p_two'] for r in res):.3f}-{p:.3f}")
 
 
 @pytest.mark.db
