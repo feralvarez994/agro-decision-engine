@@ -128,6 +128,15 @@ predicting a single price. Public data only: no farm-level data.
   Sunday, so the project works with weekly data (one price per week).
 - 185 days are missing from the price series. Most fall in the year-end break
   (roughly 24 December to 5 January), so they are not filled or invented.
+- Three heavy steer holiday values come from minimal trade: 25 December 2014
+  (209.64 c/kg on 22 head), 26 December 2017 (230.00 on 1 head) and
+  25 December 2024 (230.00 on 5 head), against hundreds or thousands of head
+  on a normal day. The same 230.00 appears exactly in 2017 and 2024; whether
+  it is a single lot or a value MLA fills in is still to be checked with MLA.
+  The database matches the raw MLA pages. These days fall in incomplete
+  weeks, so the simulation does not use them. The validator marks every day
+  priced on fewer than 50 head (48 heavy steer days, all in the year-end
+  break) and leaves them out of its check for day-to-day jumps above 10%.
 - The US 90CL beef price is dated on Thursday until 2011, on Wednesday in
   2012-2016 and on Friday since 2017, so every US series is read with the same
   lag (the latest value up to the Sunday before the forecast week).
