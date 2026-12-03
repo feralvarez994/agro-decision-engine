@@ -91,3 +91,104 @@ def test_readme_quotes_the_season_analysis(heavy_steer_weekly):
     recent = sa.arc_means(a[years > sa.TRAIN_END], sa.DECISION_ARC)
     assert int(match.group(4)) == (~np.isnan(recent)).sum()
     assert f"adjusted for the {len(sa.VARIANTS)} variants tried" in text
+
+
+# --------------------------------------------------------------------------
+# Calibration: without seasonality, how often are weeks marked?
+# --------------------------------------------------------------------------
+
+NOMINAL = 0.10      # a 90% interval: at most 10% of weeks marked by chance
+
+
+def synthetic_no_season(rng, years=17, drift=0.002):
+    """8-week changes with no week-of-year effect: weekly log returns with a
+    random drift per year and AR(1) noise, summed along the chronological
+    series (so windows overlap and cross the year end like the real ones).
+    The gaps mimic the year-end break and an unfinished last year."""
+    n = years * 52 + 8
+    mu = np.repeat(rng.normal(drift, 0.003, years + 1), 52)[:n]
+    e = np.empty(n)
+    e[0] = rng.normal(0, 0.025)
+    for t in range(1, n):
+        e[t] = 0.3 * e[t - 1] + rng.normal(0, 0.025)
+    c = np.convolve(mu + e, np.ones(8), "valid")[:years * 52]
+    a = (np.exp(c) - 1).reshape(years, 52)
+    a[:, [0, 43, 44, 51]] = np.nan
+    a[-1, 40:] = np.nan
+    return a
+
+
+def attainable_rate(n_years, p):
+    """Exact share of weeks the CP interval marks when the years are
+    independent and P(positive) = p. CP is discrete and conservative, so
+    with 16-17 years this is about 6%, not 10%."""
+    from scipy.stats import binom
+    lo, hi = sa.cp_bounds(0.90)
+    rates = []
+    for n in n_years:
+        k = np.arange(n + 1)
+        rates.append((binom.pmf(k, n, p) * ((lo[n, k] > p) | (hi[n, k] < p))).sum())
+    return float(np.mean(rates))
+
+
+def marked_rate(h, ref, drift, sims=200, seed=0):
+    rng = np.random.default_rng(seed)
+    rates, expected = [], []
+    for _ in range(sims):
+        a = synthetic_no_season(rng, drift=drift)
+        n, _, up, down = sa.week_marks(sa.grouped(a, h), 0.90, sa.reference_share(a, ref))
+        ok = n >= sa.MIN_YEARS
+        rates.append((up | down)[ok].mean())
+        expected.append(attainable_rate(n[ok], sa.pooled_share(a)))
+    return float(np.mean(rates)), float(np.mean(expected))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("drift", [0.0, 0.002])
+@pytest.mark.parametrize("h", [0, 2])
+def test_calibration_marks_against_the_pooled_share(h, drift):
+    """Without seasonality, the share of weeks marked against the pooled
+    share stays at or below the nominal 10%, and not far below what the
+    interval attains with independent years: overlapping windows, year
+    effects and autocorrelation do not inflate it."""
+    rate, attainable = marked_rate(h, "pooled", drift)
+    assert attainable / 2 <= rate <= NOMINAL, f"rate {rate:.3f}, attainable {attainable:.3f}"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("h", [0, 2])
+def test_calibration_marks_against_50pct_without_drift(h):
+    rate, attainable = marked_rate(h, "50%", 0.0)
+    assert attainable / 2 <= rate <= NOMINAL, f"rate {rate:.3f}, attainable {attainable:.3f}"
+
+
+@pytest.mark.slow
+@pytest.mark.xfail(strict=True, reason=(
+    "With an upward drift (the real series: 56% of changes positive) marks "
+    "against 50% flag about 9-10% of weeks without any seasonality, against "
+    "about 6% attainable; this is why the report also marks against the "
+    "pooled share"))
+@pytest.mark.parametrize("h", [0, 2])
+def test_calibration_marks_against_50pct_with_drift(h):
+    rate, attainable = marked_rate(h, "50%", 0.002)
+    assert rate <= attainable + 0.015, f"rate {rate:.3f}, attainable {attainable:.3f}"
+
+
+@pytest.mark.slow
+def test_calibration_global_placebo_test_rejects_at_its_level():
+    """Without seasonality the rotation test on the count of marked weeks
+    (+/-2, pooled share) gives p <= 0.05 in about 5% of the series."""
+    rng = np.random.default_rng(1)
+    pvalues = []
+    for i in range(100):
+        a = synthetic_no_season(rng)
+
+        def count(b):
+            _, _, up, down = sa.week_marks(sa.grouped(b, 2), 0.90, sa.pooled_share(b))
+            return int((up | down).sum())
+
+        prng = np.random.default_rng(100 + i)
+        null = [count(sa.rotate_years(a, prng)) for _ in range(200)]
+        pvalues.append(sa.perm_p(null, count(a)))
+    reject = float(np.mean(np.array(pvalues) <= 0.05))
+    assert 0.01 <= reject <= 0.10, f"rejects {reject:.0%} at the 5% level"
