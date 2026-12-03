@@ -116,13 +116,19 @@ def test_freshness_allows_year_end_break_only(last_day, today, expected):
     assert freshness_statuses(last_day, today) == expected
 
 
+def price_table(rows):
+    """In-memory table shaped like the MLA daily tables: (date, price, head)."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE prices (calendar_date DATE, indicator_value DOUBLE, head_count DOUBLE)")
+    con.executemany("INSERT INTO prices VALUES (?, ?, ?)", rows)
+    return con
+
+
 def test_price_jumps_warn_and_list_the_dates(statuses):
     """A move above 10% from the previous published day (here across a
     two-day gap) is a WARN that names the day and the day it is compared with."""
-    con = duckdb.connect()
-    con.execute("""CREATE TABLE prices AS SELECT * FROM (VALUES
-        (DATE '2024-12-23', 300.0), (DATE '2024-12-24', 310.0),
-        (DATE '2024-12-27', 230.0), (DATE '2024-12-28', 240.0)) t(calendar_date, indicator_value)""")
+    con = price_table([("2024-12-23", 300.0, 900), ("2024-12-24", 310.0, 800),
+                       ("2024-12-27", 230.0, 700), ("2024-12-28", 240.0, 700)])
     jumps = v.price_jumps(con, "prices")
     assert [(str(d), str(p)) for d, p, *_ in jumps] == [("2024-12-27", "2024-12-24")]
     assert jumps[0][4] == pytest.approx(230 / 310 - 1)
@@ -134,6 +140,25 @@ def test_price_jumps_warn_and_list_the_dates(statuses):
 def test_price_jumps_pass_on_a_smooth_series(statuses):
     con = duckdb.connect()
     con.execute("""CREATE TABLE prices AS SELECT DATE '2024-01-01' + CAST(i AS INTEGER) AS calendar_date,
-                   300.0 * pow(1.01, i) AS indicator_value FROM range(30) r(i)""")
+                   300.0 * pow(1.01, i) AS indicator_value, 1000.0 AS head_count FROM range(30) r(i)""")
     v.check_price_jumps(con, "prices")
     assert statuses == ["PASS"]
+
+
+def test_price_jumps_leave_out_thin_trade_days(statuses):
+    """The 2024 pattern: 324 on 24 December, 230 on 5 head on Christmas Day,
+    357 on 6 January. The thin day is neither reported nor used as the
+    previous day, so 6 January is compared with 24 December (+10.0%)."""
+    con = price_table([("2024-12-24", 324.24, 67), ("2024-12-25", 230.0, 5),
+                       ("2025-01-06", 356.71, 272)])
+    assert v.price_jumps(con, "prices", threshold=0.15) == []
+    jumps = v.price_jumps(con, "prices", threshold=0.05)
+    assert [(str(d), str(p)) for d, p, *_ in jumps] == [("2025-01-06", "2024-12-24")]
+
+
+@pytest.mark.parametrize("day, expected", [("2024-12-25", "PASS"), ("2024-03-12", "WARN")])
+def test_thin_trade_is_a_warn_only_outside_the_year_end_break(statuses, day, expected):
+    con = price_table([("2024-12-24", 324.0, 67), (day, 230.0, 5)])
+    assert [(str(d), h) for d, h, _ in v.thin_trade_days(con, "prices")] == [(day, 5.0)]
+    v.check_thin_trade(con, "prices")
+    assert statuses == [expected]

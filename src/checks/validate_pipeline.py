@@ -40,6 +40,13 @@ YEAR_END_BREAK_DAYS = 16
 # reported (WARN): usually a holiday value from thin trade, sometimes an error.
 JUMP_THRESHOLD = 0.10
 
+# A day priced on fewer head than this is thin trade: a handful of animals
+# (sometimes a single lot at a round price such as 230.00) set the indicator.
+# Counted on 2026-12-03: outside the year-end break no heavy steer day is
+# below 50 head (1st percentile 576), against 48 days inside it; the EYCI
+# has 4 such days outside it, all on 1 head in early January.
+THIN_TRADE_HEADS = 50
+
 
 def in_year_end_break(day):
     """Tell whether a date falls in the window where the year-end pause starts."""
@@ -148,6 +155,7 @@ def check_mla_eyci(con):
     check("Maximum close to the published record (about 1,191 c/kg, Jan 2022)",
           1170 <= top <= 1200, f"maximum {top:.1f}", level="WARN")
 
+    check_thin_trade(con, "raw_mla_indicator_daily")
     check_price_jumps(con, "raw_mla_indicator_daily")
 
     last = scalar(con, "SELECT CAST(MAX(calendar_date) AS DATE) FROM raw_mla_indicator_daily")
@@ -204,36 +212,65 @@ def long_gaps(con, table, date_column, max_gap_days):
         ORDER BY gap DESC LIMIT 5""").fetchall()
 
 
-def price_jumps(con, table, threshold=None):
+def thin_trade_days(con, table, min_heads=None):
+    """Return the days priced on fewer than `min_heads` head, by date, as
+    (day, head count, price)."""
+    min_heads = THIN_TRADE_HEADS if min_heads is None else min_heads
+    return con.execute(f"""
+        SELECT CAST(calendar_date AS DATE), head_count, indicator_value FROM {table}
+        WHERE head_count < {min_heads} ORDER BY calendar_date""").fetchall()
+
+
+def check_thin_trade(con, table, min_heads=None):
+    """Mark the days priced on very few head. Inside the year-end break they
+    are expected and only counted; outside it they are a WARN with every date.
+    These days are left out of the price-jump check."""
+    min_heads = THIN_TRADE_HEADS if min_heads is None else min_heads
+    days = thin_trade_days(con, table, min_heads)
+    outside = [(d, h, p) for d, h, p in days if not in_year_end_break(d)]
+    detail = f"{len(days) - len(outside)} days in the year-end break"
+    if outside:
+        detail += "; outside it: " + "; ".join(f"{d} ({h:.0f} head, {p:.2f})" for d, h, p in outside)
+    check(f"Days priced on fewer than {min_heads} head only in the year-end break",
+          not outside, detail + "; not used in the price-jump check", level="WARN")
+
+
+def price_jumps(con, table, threshold=None, min_heads=None):
     """Return the days whose price moves more than `threshold` (a share, for
     example 0.10) from the previous published day of the same table.
 
-    The previous published day can be several days earlier (weekends, the
-    year-end break), so it is returned too.
+    Days priced on fewer than `min_heads` head are left out: they are not
+    reported and are not used as the previous day, so the next normal day is
+    compared with the last normal one. The previous day can be several days
+    earlier (weekends, the year-end break), so it is returned too.
 
     Returns:
         A list of (day, previous day, previous price, price, change), by date.
     """
     threshold = JUMP_THRESHOLD if threshold is None else threshold
+    min_heads = THIN_TRADE_HEADS if min_heads is None else min_heads
     return con.execute(f"""
         WITH s AS (
             SELECT CAST(calendar_date AS DATE) AS day, indicator_value AS price,
                    LAG(CAST(calendar_date AS DATE)) OVER (ORDER BY calendar_date) AS prev_day,
                    LAG(indicator_value) OVER (ORDER BY calendar_date) AS prev_price
-            FROM {table} WHERE indicator_value IS NOT NULL AND indicator_value > 0)
+            FROM {table}
+            WHERE indicator_value IS NOT NULL AND indicator_value > 0
+              AND (head_count IS NULL OR head_count >= {min_heads}))
         SELECT day, prev_day, prev_price, price, price / prev_price - 1 AS change
         FROM s WHERE abs(price / prev_price - 1) > {threshold}
         ORDER BY day""").fetchall()
 
 
 def check_price_jumps(con, table, threshold=None):
-    """WARN when a price jumps more than JUMP_THRESHOLD from the day before,
-    listing every date. Most are thin trade on a public holiday; compare
-    them with the MLA website before trusting or dropping them."""
+    """WARN when a price jumps more than JUMP_THRESHOLD from the previous
+    day, listing every date. Thin-trade days are left out (check_thin_trade
+    marks them); what remains mostly spans the year-end break. Compare them
+    with the MLA website before trusting or dropping them."""
     threshold = JUMP_THRESHOLD if threshold is None else threshold
     jumps = price_jumps(con, table, threshold)
-    check(f"No day-to-day price move above {threshold:.0%}", not jumps,
-          f"{len(jumps)} days: " + "; ".join(
+    check(f"No day-to-day price move above {threshold:.0%} (thin-trade days left out)",
+          not jumps, f"{len(jumps)} days: " + "; ".join(
               f"{day} {change:+.1%} (from {prev_day})"
               for day, prev_day, _, _, change in jumps), level="WARN")
 
@@ -289,6 +326,7 @@ def check_heavy_steer(con):
     check("No missing days outside the year-end break", not gaps,
           ", ".join(f"{gap} days from {start}" for start, gap in gaps))
 
+    check_thin_trade(con, table)
     check_price_jumps(con, table)
     check_freshness(con, "heavy steer", table, "calendar_date")
 
