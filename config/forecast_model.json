@@ -22,9 +22,9 @@
     }
   },
   "heavy_steer_band": {
-    "description": "Sell-or-wait simulation band: today's heavy steer price times the historical 8-week changes (src/simulation/sell_or_wait.py)",
+    "description": "Sell-or-wait simulation band: today's heavy steer price times the historical 8-week changes (src/simulation/sell_or_wait.py). Logged with a naive no_change row; predicted_price is the p50 (with drift), p50_no_drift the median with the mean change removed.",
     "history_start": "2010-01-01",
-    "quantiles": [0.1, 0.5, 0.9]
+    "quantiles": [0.05, 0.1, 0.25, 0.5, 0.9]
   },
   "max_data_age_days": 14
 }

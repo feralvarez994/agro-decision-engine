@@ -153,11 +153,44 @@ def test_forecast_does_not_change_when_the_future_changes(fx_data):
     assert before[0]["forecast_week"] == pd.Timestamp("2025-05-26")
 
 
+BAND_CFG = CONFIG["heavy_steer_band"]
+
+
 @pytest.mark.db
 def test_heavy_steer_band_is_ordered_and_in_the_past(heavy_steer_weekly):
-    band = lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3), "2010-01-01", [0.1, 0.5, 0.9])
-    assert band["p10"] < band["p50"] < band["p90"]
+    band = lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3),
+                               BAND_CFG["history_start"], BAND_CFG["quantiles"])
+    assert band["p05"] < band["p10"] < band["p25"] < band["p50"] < band["p90"]
     assert band["forecast_week"] + pd.Timedelta(days=6) < pd.Timestamp("2026-12-03")
+
+
+@pytest.mark.db
+def test_heavy_steer_rows_band_and_no_change(heavy_steer_weekly):
+    """Option 6: predicted_price is the p50 with drift; a no_change row is
+    logged next to it; p50_no_drift removes the mean change."""
+    band, naive = lm.heavy_steer_forecasts(heavy_steer_weekly, date(2026, 12, 3),
+                                           BAND_CFG["history_start"], BAND_CFG["quantiles"])
+    assert band["predicted_price"] == band["p50"]
+    assert (naive["model"], naive["predicted_price"]) == ("no_change", naive["price_now"])
+    assert naive["forecast_week"] == band["forecast_week"]
+
+    visible = heavy_steer_weekly[heavy_steer_weekly.index + pd.Timedelta(days=6)
+                                 < pd.Timestamp("2026-12-03")]
+    changes = (visible.shift(-8) / visible - 1)
+    changes = changes[changes.index >= BAND_CFG["history_start"]].dropna()
+    expected = band["price_now"] * (1 + changes.median() - changes.mean())
+    assert band["p50_no_drift"] == pytest.approx(expected)
+
+
+def test_every_logged_quantile_has_a_column():
+    for q in BAND_CFG["quantiles"]:
+        assert lm.quantile_column(q) in mf.LOG_COLUMNS
+    assert {"p05", "p25", "p50_no_drift"} <= set(mf.PRICE_COLUMNS)
+
+
+def test_band_without_median_is_refused(heavy_steer_weekly):
+    with pytest.raises(ValueError, match="0.5"):
+        lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3), "2010-01-01", [0.1, 0.9])
 
 
 # --- Append-only log ---------------------------------------------------------

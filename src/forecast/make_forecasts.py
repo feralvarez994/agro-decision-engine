@@ -9,8 +9,10 @@ later, once their outcome is published (score_forecasts.py, from January 2027).
 What is logged, for the latest complete week:
 - EYCI price in 8 weeks: the naive baseline, R_base and the selected
   variant, exactly as frozen in config/forecast_model.json.
-- Heavy steer price band (10th, 50th and 90th percentiles) of the
-  sell-or-wait simulation, to check later whether it is well calibrated.
+- Heavy steer price band of the sell-or-wait simulation (5th, 10th, 25th,
+  50th and 90th percentiles, plus the median without drift), to check later
+  whether it is well calibrated, and the naive "no_change" heavy steer
+  forecast to score the band's median against.
 
 The script refuses to run when:
 - the git working tree is not clean (the code that made a forecast must be
@@ -65,9 +67,10 @@ LOG_PATH = ROOT / "forecasts" / "forecast_log.csv"
 LOG_COLUMNS = [
     "run_at", "model_version", "git_commit", "config_sha256", "library_versions",
     "series", "model", "forecast_week", "target_week", "target_known_on",
-    "price_now", "predicted_price", "p10", "p50", "p90",
+    "price_now", "predicted_price", "p05", "p10", "p25", "p50", "p90", "p50_no_drift",
     "train_rows", "data_last_week",
 ]
+PRICE_COLUMNS = ["price_now", "predicted_price", "p05", "p10", "p25", "p50", "p90", "p50_no_drift"]
 # Libraries whose version is recorded with every row (pinned in requirements.txt).
 LIBRARIES = ("numpy", "pandas", "scikit-learn")
 
@@ -186,7 +189,7 @@ def complete_rows(rows, run_at, commit, versions, horizon_weeks, data_last_week,
             "forecast_week": week.date().isoformat(),
             "data_last_week": data_last_week,
         })
-        for column in ("price_now", "predicted_price", "p10", "p50", "p90"):
+        for column in PRICE_COLUMNS:
             if row.get(column) is not None:
                 row[column] = f"{row[column]:.2f}"
     return rows
@@ -287,10 +290,10 @@ def main():
     require_fresh_week(rows[0]["forecast_week"], run_date, config["max_data_age_days"])
 
     band_cfg = config["heavy_steer_band"]
-    band = live_model.heavy_steer_band(live_model.load_heavy_steer_weekly(con), run_date,
-                                       band_cfg["history_start"], band_cfg["quantiles"])
-    require_fresh_week(band["forecast_week"], run_date, config["max_data_age_days"])
-    rows.append(band)
+    heavy = live_model.heavy_steer_forecasts(live_model.load_heavy_steer_weekly(con), run_date,
+                                             band_cfg["history_start"], band_cfg["quantiles"])
+    require_fresh_week(heavy[0]["forecast_week"], run_date, config["max_data_age_days"])
+    rows.extend(heavy)
 
     run_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     complete_rows(rows, run_at, commit, versions, config["horizon_weeks"],
@@ -301,7 +304,8 @@ def main():
     print(f"\nForecasts for the week of {rows[0]['forecast_week']} "
           f"(outcome known on {rows[0]['target_known_on']}):")
     for row in rows:
-        band_text = f" [p10 {row['p10']}, p90 {row['p90']}]" if row.get("p10") else ""
+        band_text = (f" [p05 {row['p05']}, p10 {row['p10']}, p25 {row['p25']}, p90 {row['p90']}; "
+                     f"p50 without drift {row['p50_no_drift']}]" if row.get("p10") else "")
         print(f"  {row['series']:12s} {row['model']:22s} now {row['price_now']:>8s} "
               f"-> {row['predicted_price']:>8s}{band_text}")
     print(f"\n{written} new rows written to {LOG_PATH.relative_to(ROOT)} "

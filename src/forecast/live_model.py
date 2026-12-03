@@ -347,20 +347,50 @@ def load_heavy_steer_weekly(con):
     return prices.reindex(full_index)
 
 
+def quantile_column(q):
+    """Return the log column of a quantile: 0.05 -> "p05", 0.5 -> "p50"."""
+    return f"p{round(q * 100):02d}"
+
+
 def heavy_steer_band(prices, run_date, history_start, quantiles):
     """Return the sell-or-wait price band for the newest complete heavy steer week.
 
     The band is today's price times the historical HORIZON_WEEKS changes
-    since `history_start`, at the given quantiles.
+    since `history_start`, at the given quantiles (one column per quantile,
+    see quantile_column). predicted_price is the p50, which includes the
+    historical drift of the price.
+
+    p50_no_drift is the median price if the expected change were zero: every
+    historical change is reduced by their MEAN before taking the median. It
+    differs from today's price only by the skew of the changes. (Removing
+    the median instead would give exactly today's price, which is already
+    the "no_change" row of heavy_steer_forecasts.)
     """
+    if 0.5 not in quantiles:
+        raise ValueError("the heavy steer band needs the 0.5 quantile (its predicted_price)")
     visible = prices[prices.index + pd.Timedelta(days=6) < pd.Timestamp(run_date)]
     week = visible.dropna().index.max()
     price_now = float(visible.loc[week])
     changes = visible.shift(-HORIZON_WEEKS) / visible - 1
     changes = changes[changes.index >= history_start].dropna()
-    band = [price_now * (1 + float(changes.quantile(q))) for q in quantiles]
-    return {
+    row = {
         "series": "heavy_steer", "model": f"bootstrap_since_{history_start[:4]}",
-        "forecast_week": week, "price_now": price_now, "predicted_price": band[1],
-        "p10": band[0], "p50": band[1], "p90": band[2], "train_rows": len(changes),
+        "forecast_week": week, "price_now": price_now, "train_rows": len(changes),
     }
+    for q in quantiles:
+        row[quantile_column(q)] = price_now * (1 + float(changes.quantile(q)))
+    row["predicted_price"] = row["p50"]
+    row["p50_no_drift"] = price_now * (1 + float((changes - changes.mean()).median()))
+    return row
+
+
+def heavy_steer_forecasts(prices, run_date, history_start, quantiles):
+    """Return the two heavy steer rows of the log: the band, and the naive
+    "no_change" forecast (the price stays the same), so that the band's p50
+    can be scored against the simplest alternative."""
+    band = heavy_steer_band(prices, run_date, history_start, quantiles)
+    naive = {
+        "series": "heavy_steer", "model": "no_change", "forecast_week": band["forecast_week"],
+        "price_now": band["price_now"], "predicted_price": band["price_now"], "train_rows": 0,
+    }
+    return [band, naive]
