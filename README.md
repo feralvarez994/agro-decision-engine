@@ -201,12 +201,18 @@ recommendation.
   windows (standard
   deviation of the 8-week change 10.2% against 8.0%, leaving out the windows
   that use three holiday values that jump more than 10% from the day before:
-  25 December 2014, 26 December 2017 and 25 December 2024). The 8-week
-  change tends to be negative for windows that start between September and
-  early December and positive for those that start from mid-December, so
-  part of this looks seasonal and real, although the difference is not
-  statistically established; the price band and the simulated margins may
-  be somewhat too narrow. The data is left as it is;
+  25 December 2014, 26 December 2017 and 25 December 2024); the price band
+  and the simulated margins may be somewhat too narrow. Whether the 8-week
+  change depends on the week of the year is not established.
+  `src/analysis/season_analysis.py` finds a weak signal in 2010-2026: the
+  count of weeks that stand out has a placebo p of 0.08-0.10, and 0.04-0.06
+  for falls only once adjusted for the 72 variants tried. Where and in which
+  direction (falls for windows that start between September and early
+  December) is exploratory, because it was read from the same data, and it
+  does not repeat since 2020. For start weeks 46-50, the season of a
+  late-November decision, fixed in advance, the median change is -2.6% in
+  2010-2026 (placebo p 0.02-0.04): -3.4% in 2010-2019 and +1.0% in
+  2020-2026 (6 years). The data is left as it is;
   `sell_or_wait.py` reports how many windows started within two weeks of the
   decision's week of the year and marks LOW CONFIDENCE when the break left
   few (decisions in weeks 42-47 and 50-2).

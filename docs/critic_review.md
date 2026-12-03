@@ -113,6 +113,7 @@ Fuente: decision-value-reviewer (1, 6). **Verified.**
 - El intervalo de la diferencia (-4,5 a +1,9 pp) incluye el 0.
 - Los placebos de 6 semanas en otras épocas del año muestran desplazamientos de la mediana con s.d. de unos 2,2 pp, así que -2,7 pp no es llamativo.
 - Desde 2020 el efecto casi desaparece.
+- **Nota posterior (3 de diciembre de 2026):** con el placebo calibrado de `src/analysis/season_analysis.py`, en las semanas 46-50 el efecto se invierte desde 2020 (mediana +1,0 %, 6 años, contra -3,4 % en 2010-2019), y la lectura "a la baja", elegida después de ver los datos, da p 0,04-0,06 una vez corregida por las 72 variantes probadas.
 - El log hacia adelante tampoco podrá resolverlo pronto, porque hay un solo diciembre por año.
 
 **¿Sesga la simulación para la decisión de hoy?** Probablemente sí, hacia esperar:
