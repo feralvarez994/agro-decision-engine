@@ -530,13 +530,40 @@ def plot_scenarios(margins, path):
     plt.close(fig)
 
 
-def main():
-    """Run both scenarios, print the results and save the two charts."""
-    con = duckdb.connect(str(DB_PATH), read_only=True)
+def decision_inputs(con):
+    """Return what every result of the simulation starts from, as a dict:
+    prices (weekly heavy steer), last_week (newest complete week), price_now,
+    changes (historical HORIZON_WEEKS changes since HISTORY_START) and
+    loss_limit (A$ per animal that counts as a large loss)."""
     prices = load_heavy_steer_weekly(con)
     last_week = prices.dropna().index.max()
     price_now = prices.loc[last_week]
-    changes = historical_changes(prices, HORIZON_WEEKS)
+    return {
+        "prices": prices, "last_week": last_week, "price_now": price_now,
+        "changes": historical_changes(prices, HORIZON_WEEKS),
+        "loss_limit": LOSS_TOLERANCE_SHARE * price_now / 100 * LIVE_WEIGHT_KG,
+    }
+
+
+def cost_cases(price_now, scenario):
+    """Return the two cost cases of a scenario as functions from an array of
+    price changes to an array of margins: {"full_costs": ..., "feed_only": ...}.
+    median_interval takes them as its margin_of."""
+    def full_costs(c):
+        return simulate_full_cost_margin(price_now, c, scenario)
+
+    def feed_only(c):
+        return simulate_margin(price_now, c, scenario["live_gain"], scenario["feed_cost"])
+
+    return {"full_costs": full_costs, "feed_only": feed_only}
+
+
+def main():
+    """Run both scenarios, print the results and save the two charts."""
+    con = duckdb.connect(str(DB_PATH), read_only=True)
+    inputs = decision_inputs(con)
+    prices, last_week, price_now = inputs["prices"], inputs["last_week"], inputs["price_now"]
+    changes, loss_limit = inputs["changes"], inputs["loss_limit"]
     # The last five years, to see how much the history window matters.
     recent = changes[changes.index >= changes.index.max() - pd.DateOffset(years=5)]
 
@@ -558,7 +585,6 @@ def main():
           f"(A${mortality:.0f}). This is the main case.")
     print("  FEED ONLY:  fixed daily gain; only the feed is costed.")
     print("  Neither case includes freight or commissions.")
-    loss_limit = LOSS_TOLERANCE_SHARE * price_now / 100 * LIVE_WEIGHT_KG
     print(f"  Uncertainty of the median: {INTERVAL:.0%} interval, block bootstrap by calendar "
           f"year ({BOOTSTRAP_REPS} replicates). It says how well the median is known, not "
           f"how much one animal can gain or lose: for that, see the percentiles.")
@@ -567,12 +593,8 @@ def main():
 
     margins = {}
     for key, s in SCENARIOS.items():
-        def feed_only(c, s=s):
-            return simulate_margin(price_now, c, s["live_gain"], s["feed_cost"])
-
-        def full_costs(c, s=s):
-            return simulate_full_cost_margin(price_now, c, s)
-
+        cases = cost_cases(price_now, s)
+        feed_only, full_costs = cases["feed_only"], cases["full_costs"]
         margin = feed_only(changes)
         full = full_costs(changes)
         margins[key] = full
