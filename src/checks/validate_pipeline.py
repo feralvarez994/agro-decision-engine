@@ -6,6 +6,7 @@ reads the database and the raw MLA pages, it never changes them.
 """
 
 import json
+import sys
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
@@ -472,3 +473,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # A non-zero exit code lets a calling script (scripts/run_weekly.ps1)
+    # stop at a FAIL; WARN does not stop it.
+    sys.exit(1 if "FAIL" in STATUSES else 0)
