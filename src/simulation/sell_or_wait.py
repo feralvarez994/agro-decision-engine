@@ -22,6 +22,9 @@ Method (empirical bootstrap):
    gives an interval for it, and the output says when it crosses 0.
 6. Report how many historical windows started near the decision's week of
    the year, and mark LOW CONFIDENCE when the year-end break left few.
+7. State a decision rule per scenario, with full costs: the price change
+   waiting needs to break even, the A$ value of each point of change, and
+   the cost of each kg gained against what a kg is worth today.
 
 Two waiting scenarios are compared:
 - Feedlot: the animal is fed a feedlot ration (cost and gain from published
@@ -188,6 +191,57 @@ def holding_costs(price_now):
     """
     sell_now = price_now / 100 * LIVE_WEIGHT_KG
     return sell_now * INTEREST_RATE * HORIZON_DAYS / 365, sell_now * MORTALITY
+
+
+def full_cost_break_even(price_now, scenario):
+    """Return the price change at which waiting breaks even with full costs.
+
+    Uses the middle of the scenario's gain range: the margin is linear in
+    the gain, so this is where the AVERAGE full-cost margin is zero. A price
+    change below it means waiting is expected to lose money.
+    """
+    gain = sum(scenario["gain_range"]) / 2
+    weight_now, weight_future, feed_cost = waiting_economics(gain, scenario["feed_cost"])
+    interest, mortality = holding_costs(price_now)
+    sell_now = price_now / 100 * weight_now
+    return (sell_now + feed_cost + interest + mortality) / (price_now / 100 * weight_future) - 1
+
+
+def decision_rule(price_now, scenario):
+    """Return the figures of the decision rule of one scenario, full costs.
+
+    Returns a dict with:
+        break_even: wait only if the price is expected to change by more.
+        per_point: A$ per animal of each percentage point of price change.
+        gain_cost_feed: feed cost of each kg gained (A$/kg).
+        gain_cost_full: same, adding interest and mortality.
+        kg_value: what one kg of live weight is worth at today's price.
+    """
+    gain = sum(scenario["gain_range"]) / 2
+    _, weight_future, feed_cost = waiting_economics(gain, scenario["feed_cost"])
+    interest, mortality = holding_costs(price_now)
+    kg_gained = gain * HORIZON_DAYS
+    return {
+        "break_even": full_cost_break_even(price_now, scenario),
+        "per_point": price_now / 100 * weight_future * 0.01,
+        "gain_cost_feed": feed_cost / kg_gained,
+        "gain_cost_full": (feed_cost + interest + mortality) / kg_gained,
+        "kg_value": price_now / 100,
+    }
+
+
+def print_decision_rule(price_now, scenario):
+    """Print the full-cost decision rule of one scenario in the producer's terms."""
+    rule = decision_rule(price_now, scenario)
+    be = rule["break_even"]
+    expectation = (f"to rise by more than {be:.1%}" if be >= 0
+                   else f"not to fall by more than {-be:.1%}")
+    print(f"  DECISION RULE (full costs): wait only if you expect the heavy steer price "
+          f"{expectation} in {HORIZON_WEEKS} weeks (break-even {be:+.1%}); otherwise sell now.")
+    print(f"    Each percentage point of price change is worth A${rule['per_point']:.0f} per animal.")
+    print(f"    Cost of each kg gained: A${rule['gain_cost_feed']:.2f} feed only, "
+          f"A${rule['gain_cost_full']:.2f} with interest and mortality; "
+          f"a kg is worth A${rule['kg_value']:.2f} at today's price.")
 
 
 def simulate_full_cost_margin(price_now, changes, scenario):
@@ -422,7 +476,8 @@ def main():
         full = full_costs(changes)
         low, high = s["gain_range"]
         print(f"\nScenario: {s['label']} (feed A${s['feed_cost']}/day)")
-        print(f"  Break-even price change (feed only): "
+        print_decision_rule(price_now, s)
+        print(f"  Break-even price change (feed only, gain {s['live_gain']} kg/day): "
               f"{break_even_change(price_now, s['live_gain'], s['feed_cost']):+.1%}")
         print_margin(f"FEED ONLY (gain {s['live_gain']} kg/day):", margin,
                      median_interval(changes, feed_only))

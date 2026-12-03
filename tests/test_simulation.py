@@ -403,6 +403,40 @@ def test_media9_low_confidence_fires_where_windows_are_lost(prices, capsys):
     assert "LOW CONFIDENCE" in capsys.readouterr().out
 
 
+# --------------------------------------------------------------------------
+# Decision rule (critic review, option 2)
+# --------------------------------------------------------------------------
+
+@pytest.mark.db
+@pytest.mark.parametrize("key", list(s.SCENARIOS))
+def test_full_cost_break_even_gives_zero_average_margin(prices, key):
+    """At the break-even change, the average full-cost margin is zero, and
+    each point of price change is worth per_point dollars."""
+    sc = s.SCENARIOS[key]
+    p_now = prices.loc[prices.dropna().index.max()]
+    rule = s.decision_rule(p_now, sc)
+    at_break_even = pd.Series([rule["break_even"]] * 10)
+    margins = s.simulate_full_cost_margin(p_now, at_break_even, sc)
+    assert margins.mean() == pytest.approx(0, abs=2)
+    one_point_up = s.simulate_full_cost_margin(p_now, at_break_even + 0.01, sc)
+    assert (one_point_up - margins).mean() == pytest.approx(rule["per_point"], abs=1)
+    # Cost of gain: below the value of a kg means the weight gain pays for itself.
+    gain = np.mean(sc["gain_range"])
+    assert rule["gain_cost_feed"] == pytest.approx(sc["feed_cost"] / gain)
+
+
+@pytest.mark.db
+def test_report_prints_the_decision_rule_of_each_scenario(report, prices):
+    p_now = prices.loc[prices.dropna().index.max()]
+    for sc in s.SCENARIOS.values():
+        block = report.split(f"Scenario: {sc['label']}")[1].split("Scenario:")[0]
+        match = re.search(r"DECISION RULE \(full costs\): wait only if .* \(break-even ([+-]\d+\.\d)%\)", block)
+        assert match, block
+        assert float(match.group(1)) == round(100 * s.full_cost_break_even(p_now, sc), 1)
+        assert "Each percentage point of price change is worth A$" in block
+        assert "Cost of each kg gained" in block
+
+
 def test_baja7_compare_reuses_the_main_loader():
     """BAJA 7 - sell_or_wait_compare.py:27, 31-47 copy the constant and loader."""
     assert c.load_heavy_steer_weekly is s.load_heavy_steer_weekly
