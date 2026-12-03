@@ -502,10 +502,10 @@ def plot_fan_chart(prices, last_week, path):
 
 
 def plot_scenarios(margins, path):
-    """Draw the margin distribution of every scenario on the same chart.
+    """Draw the full-cost margin distribution of every scenario on one chart.
 
     Args:
-        margins: A dict mapping a scenario key to its array of margins.
+        margins: A dict mapping a scenario key to its array of full-cost margins.
         path: Where to save the image.
     """
     everything = np.concatenate(list(margins.values()))
@@ -514,11 +514,13 @@ def plot_scenarios(margins, path):
     fig, ax = plt.subplots(figsize=(9, 5))
     for key, margin in margins.items():
         s = SCENARIOS[key]
-        label = (f"{s['label']}: {s['live_gain']} kg/day, A${s['feed_cost']}/day "
-                 f"(median A${np.median(margin):.0f})")
+        low, high = s["gain_range"]
+        # "\$" keeps matplotlib from reading a pair of "$" as a math formula.
+        label = (f"{s['label']}: {low}-{high} kg/day, A\\${s['feed_cost']}/day "
+                 f"(median A\\${np.median(margin):.0f})")
         ax.hist(margin, bins=bins, alpha=0.55, label=label)
     ax.axvline(0, linewidth=2, linestyle="--", color="black", label="Break-even")
-    ax.set_title(f"Waiting {HORIZON_WEEKS} weeks vs selling now, by scenario, feed costs only "
+    ax.set_title(f"Waiting {HORIZON_WEEKS} weeks vs selling now, by scenario, full costs "
                  f"({LIVE_WEIGHT_KG:.0f} kg live, heavy steer price)")
     ax.set_xlabel("AUD per animal gained (+) or lost (-) by waiting")
     ax.set_ylabel("Number of simulations")
@@ -551,10 +553,10 @@ def main():
 
     interest, mortality = holding_costs(price_now)
     print(f"\nTwo cost cases per scenario (AUD per animal, waiting {HORIZON_WEEKS} weeks):")
-    print("  FEED ONLY:  fixed daily gain; only the feed is costed.")
     print(f"  FULL COSTS: gain drawn from its uncertain range, plus interest at "
           f"{INTEREST_RATE:.0%} a year (A${interest:.0f}) and {MORTALITY:.0%} mortality "
-          f"(A${mortality:.0f}).")
+          f"(A${mortality:.0f}). This is the main case.")
+    print("  FEED ONLY:  fixed daily gain; only the feed is costed.")
     print("  Neither case includes freight or commissions.")
     loss_limit = LOSS_TOLERANCE_SHARE * price_now / 100 * LIVE_WEIGHT_KG
     print(f"  Uncertainty of the median: {INTERVAL:.0%} interval, block bootstrap by calendar "
@@ -572,21 +574,21 @@ def main():
             return simulate_full_cost_margin(price_now, c, s)
 
         margin = feed_only(changes)
-        margins[key] = margin
         full = full_costs(changes)
+        margins[key] = full
         low, high = s["gain_range"]
         print(f"\nScenario: {s['label']} (feed A${s['feed_cost']}/day)")
         print_decision_rule(price_now, s)
         print(f"  Break-even price change (feed only, gain {s['live_gain']} kg/day): "
               f"{break_even_change(price_now, s['live_gain'], s['feed_cost']):+.1%}")
-        print_margin(f"FEED ONLY (gain {s['live_gain']} kg/day):", margin,
-                     median_interval(changes, feed_only), loss_limit)
         print_margin(f"FULL COSTS (gain {low}-{high} kg/day):", full,
                      median_interval(changes, full_costs), loss_limit)
+        print_margin(f"FEED ONLY (gain {s['live_gain']} kg/day):", margin,
+                     median_interval(changes, feed_only), loss_limit)
 
         # Same scenario, but sampling only the last five years of changes.
         print(f"  Last five years only ({len(recent)} windows):")
-        for name, margin_of in (("FEED ONLY", feed_only), ("FULL COSTS", full_costs)):
+        for name, margin_of in (("FULL COSTS", full_costs), ("FEED ONLY", feed_only)):
             recent_margin = margin_of(recent)
             low_ci, high_ci = median_interval(recent, margin_of)
             print(f"    {name:10s} median {np.median(recent_margin):4.0f}, "
@@ -597,7 +599,7 @@ def main():
         # Season stress test: only the windows of the decision's season.
         print(f"  SEASON STRESS TEST, only the {len(season)} windows of this season "
               f"(pattern {season_status}, see above):")
-        for name, margin_of in (("FEED ONLY", feed_only), ("FULL COSTS", full_costs)):
+        for name, margin_of in (("FULL COSTS", full_costs), ("FEED ONLY", feed_only)):
             season_margin = margin_of(season)
             low_ci, high_ci = median_interval(season, margin_of)
             print(f"    {name:10s} median {np.median(season_margin):4.0f}, "

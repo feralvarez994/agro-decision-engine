@@ -143,43 +143,72 @@ def test_alta4_decision_rule_beats_naive_policies(prices, all_changes, key):
 def readme_figures():
     """Read the simulation figures quoted in README key finding 2."""
     text = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
-    match = re.search(
-        r"median gain of A\$(\d+) per animal in a feedlot scenario and A\$(\d+) in a "
-        r"pasture scenario, but the 10th percentile was a loss of A\$(\d+) and A\$(\d+)", text)
-    assert match, "README key finding 2 no longer has the expected sentence"
-    feed_med, past_med, feed_p10, past_p10 = map(int, match.groups())
-    full = re.search(
-        r"the feedlot median falls to A\$(-?\d+) \(waiting wins (\d+)%\) and the "
-        r"pasture median to about A\$0 \(A\$(-?\d+), 90% interval A\$(-?\d+) to (-?\d+), "
-        r"waiting wins (\d+)%\)", text)
-    assert full, "README key finding 2 no longer has the expected full-cost sentence"
-    feed_full, feed_win, past_full, past_low, past_high, past_win = map(int, full.groups())
-    return {"feedlot": {"median": feed_med, "p10": -feed_p10,
-                        "full_median": feed_full, "full_win": feed_win},
-            "pasture": {"median": past_med, "p10": -past_p10,
-                        "full_median": past_full, "full_win": past_win,
-                        "full_interval": (past_low, past_high)}}
+
+    def find(pattern, what):
+        match = re.search(pattern, text)
+        assert match, f"README key finding 2 no longer has the {what} sentence"
+        return [float(g) for g in match.groups()]
+
+    f_med, f_low, f_high, f_win, p_med, p_low, p_high, p_win = find(
+        r"a median of A\$(-?\d+) per animal in the feedlot \(90% interval of the median "
+        r"A\$(-?\d+) to (-?\d+), waiting wins (\d+)%\) and about A\$0 on pasture "
+        r"\(A\$(-?\d+), interval A\$(-?\d+) to (-?\d+), waiting wins (\d+)%\)", "full-cost")
+    f_p10, p_p10, f_tail, p_tail = find(
+        r"The 10th percentile was a loss of A\$(\d+) and A\$(\d+), and the average of the "
+        r"worst 10% a loss of A\$(\d+) and A\$(\d+)", "full-cost tail")
+    f_rule, p_rule = find(r"fall by less than (\d+\.\d)% \(feedlot\) or to rise by more than "
+                          r"(\d+\.\d)% \(pasture\)", "decision rule")
+    f_season, f_s_low, f_s_high, p_season = find(
+        r"gives A\$(-?\d+) in the feedlot \(interval A\$(-?\d+) to (-?\d+)\) and A\$(-?\d+) "
+        r"on pasture", "season stress test")
+    fo_f, fo_p, fo_f_p10, fo_p_p10 = find(
+        r"With feed costs only \(.*?\) the medians are A\$(\d+) and A\$(\d+), and the 10th "
+        r"percentile was a loss of A\$(\d+) and A\$(\d+)", "feed-only")
+    return {
+        "feedlot": {"full_median": f_med, "full_interval": (f_low, f_high), "full_win": f_win,
+                    "full_p10": -f_p10, "full_tail": -f_tail, "rule": -f_rule,
+                    "season_median": f_season, "season_interval": (f_s_low, f_s_high),
+                    "median": fo_f, "p10": -fo_f_p10},
+        "pasture": {"full_median": p_med, "full_interval": (p_low, p_high), "full_win": p_win,
+                    "full_p10": -p_p10, "full_tail": -p_tail, "rule": p_rule,
+                    "season_median": p_season, "median": fo_p, "p10": -fo_p_p10},
+    }
 
 
 @pytest.mark.db
 @pytest.mark.parametrize("key", ["feedlot", "pasture"])
 def test_media1_readme_figures_are_reproduced(prices, key):
-    """MEDIA 1 - the figures in README key finding 2 must match the code (heavy steer)."""
+    """MEDIA 1 - the figures in README key finding 2 must match the code
+    (heavy steer): full costs first, the decision rule, the season stress
+    test, then feed only."""
     expected = readme_figures()[key]
     sc = s.SCENARIOS[key]
     last = prices.dropna().index.max()
+    p_now = prices.loc[last]
     changes = s.historical_changes(prices, H)
-    margins = s.simulate_margin(prices.loc[last], changes, sc["live_gain"], sc["feed_cost"])
-    full = s.simulate_full_cost_margin(prices.loc[last], changes, sc)
-    got = {"median": np.median(margins), "p10": np.percentile(margins, 10),
-           "full_median": np.median(full), "full_win": 100 * (full > 0).mean()}
-    if "full_interval" in expected:
-        low, high = s.median_interval(
-            changes, lambda ch: s.simulate_full_cost_margin(prices.loc[last], ch, sc))
-        assert (round(low), round(high)) == expected.pop("full_interval")
+    season = s.season_changes(changes, last)
+
+    def full_costs(ch):
+        return s.simulate_full_cost_margin(p_now, ch, sc)
+
+    feed = s.simulate_margin(p_now, changes, sc["live_gain"], sc["feed_cost"])
+    full = full_costs(changes)
+    risk = s.risk_summary(full, 0)
+    got = {
+        "full_median": np.median(full), "full_win": 100 * (full > 0).mean(),
+        "full_interval": tuple(round(v) for v in s.median_interval(changes, full_costs)),
+        "full_p10": risk["p10"], "full_tail": risk["worst_10_mean"],
+        "rule": round(100 * s.full_cost_break_even(p_now, sc), 1),
+        "season_median": np.median(full_costs(season)),
+        "season_interval": tuple(round(v) for v in s.median_interval(season, full_costs)),
+        "median": np.median(feed), "p10": np.percentile(feed, 10),
+    }
     for stat, value in expected.items():
-        assert round(got[stat]) == pytest.approx(value, abs=2), (
-            f"{key} {stat}: README {value}, code {got[stat]:.0f}")
+        if isinstance(value, tuple) or stat == "rule":
+            assert got[stat] == value, f"{key} {stat}: README {value}, code {got[stat]}"
+        else:
+            assert round(got[stat]) == pytest.approx(value, abs=2), (
+                f"{key} {stat}: README {value}, code {got[stat]:.0f}")
 
 
 # Why the MEDIA 2 tests changed: the old test asserted that the 90% interval

@@ -23,26 +23,33 @@ predicting a single price. Public data only: no farm-level data.
    January 2027.
 2. Since the direction of the price could not be predicted, the simulation
    shows the range of outcomes instead. Valuing a 480 kg animal with the
-   National Heavy Steer Indicator, waiting 8 weeks had a median gain of A$157
-   per animal in a feedlot scenario and A$51 in a pasture scenario, but the
-   10th percentile was a loss of A$100 and A$170 (waiting won in 77% and 61% of
-   the simulations). These figures count **only the feed**: hay at A$2.0 a day
-   on pasture and the ration at A$7.5 a day in the feedlot, with a fixed gain
-   of 0.5 and 2.0 kg a day. They leave out interest, mortality, freight and
-   commissions. With fuller costs (the gain drawn from its uncertain range,
-   0.25-0.75 kg a day on pasture and 1.6-2.4 in the feedlot; interest at 7% a
-   year, about A$25 per animal; and 1% mortality, about A$23) the feedlot
-   median falls to A$106 (waiting wins 69%) and the pasture median to about
-   A$0 (A$2, 90% interval A$-22 to 23, waiting wins 50%). `sell_or_wait.py`
-   prints both cases, each median with its 90% interval (block bootstrap by
-   calendar year). *Assumptions, not from a published source:* the feedlot
+   National Heavy Steer Indicator and counting full costs (the gain drawn from
+   its uncertain range, 0.25-0.75 kg a day on pasture and 1.6-2.4 in the
+   feedlot; hay at A$2.0 a day on pasture and the ration at A$7.5 a day in the
+   feedlot; interest at 7% a year, about A$25 per animal; and 1% mortality,
+   about A$23), waiting 8 weeks had a median of A$106 per animal in the
+   feedlot (90% interval of the median A$79 to 133, waiting wins 69%) and
+   about A$0 on pasture (A$2, interval A$-22 to 23, waiting wins 50%). The
+   10th percentile was a loss of A$172 and A$231, and the average of the
+   worst 10% a loss of A$282 and A$327. As a rule, waiting pays only if the
+   price is expected to fall by less than 2.7% (feedlot) or to rise by more
+   than 1.0% (pasture) in 8 weeks; the historical median change is +1.1%.
+   Freight and commissions are not included. For a decision in late
+   November, a season stress test (only the windows that started within two
+   weeks of week 48) gives A$49 in the feedlot (interval A$-15 to 174) and
+   A$-51 on pasture, but the seasonal difference itself is not established
+   (interval -4.5 to +2.0 percentage points of median change).
+   *Assumptions, not from a published source:* the feedlot
    gain range (1.6-2.4 kg a day), the 7% interest rate and the 1%
    mortality. The pasture range (0.25-0.75 kg a day) is the wet-season range
    from the northern Australian grazing studies cited in `sell_or_wait.py`, so
    it may not hold in dry seasons or southern regions. Drawing the gain
    uniformly from either range, and the 480 kg live weight, are assumptions
    too. **Under these assumptions, waiting 8 weeks on pasture is a coin flip,
-   not a profit.** With feed costs only, across two price indicators and three
+   not a profit.** With feed costs only (a fixed gain of 2.0 and 0.5 kg a day,
+   no interest or mortality) the medians are A$157 and A$51, and the 10th
+   percentile was a loss of A$100 and A$170 (waiting won in 77% and 61% of the
+   simulations). With feed costs only, across two price indicators and three
    history windows the median stayed positive in all 12 variants (A$23-216),
    while the 10th-percentile loss ranged from A$89 to A$343. Two caveats: with
    the last five years of history the 90% interval of the pasture median
@@ -161,11 +168,15 @@ The live weight of the animal (480 kg) is an **assumption**. The feed costs and
 weight gains come from published figures (feedlot: grain-fed trading budgets
 from Beef Central; pasture: northern Australian grazing studies and the hay
 report of Dairy Australia / AFIA) and do not cover southern regions.
-`sell_or_wait.py` reports two cost cases, labelled FEED ONLY and FULL COSTS
-(uncertain gain, interest and mortality, see Key findings): the pasture median
-is A$51 with feed only and about A$0 with full costs, the feedlot median A$157
-and A$106. The charts show the feed-only case. The probability that waiting
-beats selling depends on these figures, so it should not be read as a
+`sell_or_wait.py` reports two cost cases, FULL COSTS first (uncertain gain,
+interest and mortality, see Key findings) and FEED ONLY second: the feedlot
+median is A$106 with full costs and A$157 with feed only, the pasture median
+about A$0 and A$51. The margin chart shows the full-cost case. For each
+scenario it also prints a decision rule (the price change waiting needs to
+break even, what each percentage point is worth, and the cost of each kg
+gained against what a kg is worth), the average of the worst 10% of
+outcomes, the probability of a large loss, and a season stress test. These
+figures depend on the assumptions above, so they should not be read as a
 recommendation.
 
 ## Limitations
@@ -181,23 +192,28 @@ recommendation.
 - The simulation assumes the future resembles 2010-2026, including the price
   rise during that period. Overlapping 8-week windows are not independent, and
   the changes are drawn without regard to the season or the current price
-  level.
+  level. For the season, `sell_or_wait.py` shows a stress test next to the
+  pooled result.
 - The year-end break removes about 40 of the 851 heavy steer 8-week windows
   since 2010: those that start or end in the Christmas or New Year week. A
   check that rebuilt them from the last published day of each incomplete
   week found them more volatile than the complete windows (standard
   deviation of the 8-week change 10.2% against 8.0%, leaving out the windows
   that use three holiday values that jump more than 10% from the day before:
-  25 December 2014, 26 December 2017 and 25 December 2024). Prices tend to
-  fall into Christmas and recover in January-February, so part of this looks
-  seasonal and real; the price band and the simulated margins may be
-  somewhat too narrow. The data is left as it is;
+  25 December 2014, 26 December 2017 and 25 December 2024). The 8-week
+  change tends to be negative for windows that start between September and
+  early December and positive for those that start from mid-December, so
+  part of this looks seasonal and real, although the difference is not
+  statistically established; the price band and the simulated margins may
+  be somewhat too narrow. The data is left as it is;
   `sell_or_wait.py` reports how many windows started within two weeks of the
   decision's week of the year and marks LOW CONFIDENCE when the break left
   few (decisions in weeks 42-47 and 50-2).
 - Neither cost case in `sell_or_wait.py` includes freight or commissions.
   The feed-only case also keeps the weight gain fixed, and
-  `sell_or_wait_compare.py` uses the feed-only case.
+  `sell_or_wait_compare.py` uses the feed-only case. The large-loss
+  threshold (5% of the animal's value) is a placeholder for each
+  producer's own tolerance.
 
 ## Next steps
 
