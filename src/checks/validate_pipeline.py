@@ -48,6 +48,20 @@ JUMP_THRESHOLD = 0.10
 # has 4 such days outside it, all on 1 head in early January.
 THIN_TRADE_HEADS = 50
 
+# Thin-trade days outside the year-end break that have been looked at. They
+# are reported as known, with their reason; only days not listed here WARN.
+# Add a day only after checking it (raw MLA page, and the MLA website).
+KNOWN_THIN_TRADE = {
+    "raw_mla_indicator_daily": {
+        date(2019, 1, 6): "First week after the 2018-19 break: the EYCI ran on 1 head at "
+                          "472.73 from 2 January; the Sunday repeats that value.",
+        date(2023, 1, 6): "First week after the 2022-23 break: the EYCI ran on 1 head at "
+                          "850.00 from 3 January; Friday to Sunday repeat that value.",
+        date(2023, 1, 7): "Same week as 2023-01-06 (Friday-to-Sunday repeat of 850.00 on 1 head).",
+        date(2023, 1, 8): "Same week as 2023-01-06 (Friday-to-Sunday repeat of 850.00 on 1 head).",
+    },
+}
+
 
 def in_year_end_break(day):
     """Tell whether a date falls in the window where the year-end pause starts."""
@@ -222,18 +236,23 @@ def thin_trade_days(con, table, min_heads=None):
         WHERE head_count < {min_heads} ORDER BY calendar_date""").fetchall()
 
 
-def check_thin_trade(con, table, min_heads=None):
+def check_thin_trade(con, table, min_heads=None, known=None):
     """Mark the days priced on very few head. Inside the year-end break they
-    are expected and only counted; outside it they are a WARN with every date.
-    These days are left out of the price-jump check."""
+    are expected and only counted. Outside it, the days in KNOWN_THIN_TRADE
+    are counted as known exceptions and any other day is a WARN with its
+    date. All of them are left out of the price-jump check."""
     min_heads = THIN_TRADE_HEADS if min_heads is None else min_heads
+    known = KNOWN_THIN_TRADE.get(table, {}) if known is None else known
     days = thin_trade_days(con, table, min_heads)
     outside = [(d, h, p) for d, h, p in days if not in_year_end_break(d)]
+    new = [(d, h, p) for d, h, p in outside if d not in known]
     detail = f"{len(days) - len(outside)} days in the year-end break"
-    if outside:
-        detail += "; outside it: " + "; ".join(f"{d} ({h:.0f} head, {p:.2f})" for d, h, p in outside)
-    check(f"Days priced on fewer than {min_heads} head only in the year-end break",
-          not outside, detail + "; not used in the price-jump check", level="WARN")
+    if len(outside) > len(new):
+        detail += f", {len(outside) - len(new)} known exceptions outside it"
+    if new:
+        detail += "; NEW outside it: " + "; ".join(f"{d} ({h:.0f} head, {p:.2f})" for d, h, p in new)
+    check(f"Days priced on fewer than {min_heads} head only in the year-end break "
+          f"or known", not new, detail + "; not used in the price-jump check", level="WARN")
 
 
 def price_jumps(con, table, threshold=None, min_heads=None):

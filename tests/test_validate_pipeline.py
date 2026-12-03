@@ -162,3 +162,26 @@ def test_thin_trade_is_a_warn_only_outside_the_year_end_break(statuses, day, exp
     assert [(str(d), h) for d, h, _ in v.thin_trade_days(con, "prices")] == [(day, 5.0)]
     v.check_thin_trade(con, "prices")
     assert statuses == [expected]
+
+
+def test_thin_trade_known_exceptions_do_not_warn_but_new_days_do(statuses):
+    con = price_table([("2023-01-06", 850.0, 1), ("2023-03-14", 400.0, 2)])
+    v.check_thin_trade(con, "prices", known={date(2023, 1, 6): "checked"})
+    v.check_thin_trade(con, "prices", known={date(2023, 1, 6): "checked",
+                                             date(2023, 3, 14): "checked"})
+    assert statuses == ["WARN", "PASS"]
+
+
+def test_every_known_thin_trade_day_has_a_reason_and_is_outside_the_break():
+    for table, days in v.KNOWN_THIN_TRADE.items():
+        for day, reason in days.items():
+            assert reason.strip(), (table, day)
+            assert not v.in_year_end_break(day), (table, day)
+
+
+@pytest.mark.db
+def test_known_thin_trade_days_are_still_in_the_data(con):
+    """An exception that no longer matches the data should be removed."""
+    for table, days in v.KNOWN_THIN_TRADE.items():
+        thin = {d for d, _, _ in v.thin_trade_days(con, table)}
+        assert set(days) <= thin, (table, set(days) - thin)
