@@ -114,3 +114,26 @@ def freshness_statuses(last_day, today, label="AUD/USD"):
 ])
 def test_freshness_allows_year_end_break_only(last_day, today, expected):
     assert freshness_statuses(last_day, today) == expected
+
+
+def test_price_jumps_warn_and_list_the_dates(statuses):
+    """A move above 10% from the previous published day (here across a
+    two-day gap) is a WARN that names the day and the day it is compared with."""
+    con = duckdb.connect()
+    con.execute("""CREATE TABLE prices AS SELECT * FROM (VALUES
+        (DATE '2024-12-23', 300.0), (DATE '2024-12-24', 310.0),
+        (DATE '2024-12-27', 230.0), (DATE '2024-12-28', 240.0)) t(calendar_date, indicator_value)""")
+    jumps = v.price_jumps(con, "prices")
+    assert [(str(d), str(p)) for d, p, *_ in jumps] == [("2024-12-27", "2024-12-24")]
+    assert jumps[0][4] == pytest.approx(230 / 310 - 1)
+    v.check_price_jumps(con, "prices")
+    assert statuses == ["WARN"]
+    assert v.price_jumps(con, "prices", threshold=0.30) == []
+
+
+def test_price_jumps_pass_on_a_smooth_series(statuses):
+    con = duckdb.connect()
+    con.execute("""CREATE TABLE prices AS SELECT DATE '2024-01-01' + CAST(i AS INTEGER) AS calendar_date,
+                   300.0 * pow(1.01, i) AS indicator_value FROM range(30) r(i)""")
+    v.check_price_jumps(con, "prices")
+    assert statuses == ["PASS"]

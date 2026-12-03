@@ -36,6 +36,10 @@ MAX_AGE_DAYS = {"heavy steer": 14, "AUD/USD": 7}
 # is normal, both inside the series and at its end.
 YEAR_END_BREAK_DAYS = 16
 
+# A daily price that moves more than this from the previous published day is
+# reported (WARN): usually a holiday value from thin trade, sometimes an error.
+JUMP_THRESHOLD = 0.10
+
 
 def in_year_end_break(day):
     """Tell whether a date falls in the window where the year-end pause starts."""
@@ -144,6 +148,8 @@ def check_mla_eyci(con):
     check("Maximum close to the published record (about 1,191 c/kg, Jan 2022)",
           1170 <= top <= 1200, f"maximum {top:.1f}", level="WARN")
 
+    check_price_jumps(con, "raw_mla_indicator_daily")
+
     last = scalar(con, "SELECT CAST(MAX(calendar_date) AS DATE) FROM raw_mla_indicator_daily")
     check("No dates in the future", last < date.today(), f"last date {last}")
 
@@ -198,6 +204,40 @@ def long_gaps(con, table, date_column, max_gap_days):
         ORDER BY gap DESC LIMIT 5""").fetchall()
 
 
+def price_jumps(con, table, threshold=None):
+    """Return the days whose price moves more than `threshold` (a share, for
+    example 0.10) from the previous published day of the same table.
+
+    The previous published day can be several days earlier (weekends, the
+    year-end break), so it is returned too.
+
+    Returns:
+        A list of (day, previous day, previous price, price, change), by date.
+    """
+    threshold = JUMP_THRESHOLD if threshold is None else threshold
+    return con.execute(f"""
+        WITH s AS (
+            SELECT CAST(calendar_date AS DATE) AS day, indicator_value AS price,
+                   LAG(CAST(calendar_date AS DATE)) OVER (ORDER BY calendar_date) AS prev_day,
+                   LAG(indicator_value) OVER (ORDER BY calendar_date) AS prev_price
+            FROM {table} WHERE indicator_value IS NOT NULL AND indicator_value > 0)
+        SELECT day, prev_day, prev_price, price, price / prev_price - 1 AS change
+        FROM s WHERE abs(price / prev_price - 1) > {threshold}
+        ORDER BY day""").fetchall()
+
+
+def check_price_jumps(con, table, threshold=None):
+    """WARN when a price jumps more than JUMP_THRESHOLD from the day before,
+    listing every date. Most are thin trade on a public holiday; compare
+    them with the MLA website before trusting or dropping them."""
+    threshold = JUMP_THRESHOLD if threshold is None else threshold
+    jumps = price_jumps(con, table, threshold)
+    check(f"No day-to-day price move above {threshold:.0%}", not jumps,
+          f"{len(jumps)} days: " + "; ".join(
+              f"{day} {change:+.1%} (from {prev_day})"
+              for day, prev_day, _, _, change in jumps), level="WARN")
+
+
 def check_freshness(con, label, table, date_column, today=None):
     """FAIL if the newest row of a table is older than allowed.
 
@@ -249,6 +289,7 @@ def check_heavy_steer(con):
     check("No missing days outside the year-end break", not gaps,
           ", ".join(f"{gap} days from {start}" for start, gap in gaps))
 
+    check_price_jumps(con, table)
     check_freshness(con, "heavy steer", table, "calendar_date")
 
 
