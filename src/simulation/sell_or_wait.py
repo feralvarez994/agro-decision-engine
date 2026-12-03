@@ -88,6 +88,11 @@ BOOTSTRAP_REPS = 1000
 BOOTSTRAP_SEED = 0
 INTERVAL = 0.90        # central share of the bootstrap medians that is reported
 
+# Risk. A loss larger than this share of the animal's value today is counted
+# as a "large loss". ASSUMPTION, a placeholder: each producer should set the
+# loss they can tolerate.
+LOSS_TOLERANCE_SHARE = 0.05
+
 # Season coverage. The year-end break removes the windows that start in it or
 # end in it (start weeks 44-45 and 52-1), so decisions near those weeks have
 # less history from their own season. The simulation still samples all the
@@ -305,16 +310,40 @@ def interval_verdict(low, high):
     return "CROSSES 0: the sign of the median is not established"
 
 
-def print_margin(title, margin, interval):
-    """Print the percentiles of one margin distribution, the interval of its
-    median and P(waiting wins)."""
+def risk_summary(margin, loss_limit):
+    """Return the risk figures of one margin distribution (A$ per animal).
+
+    worst_10_mean is the average of the worst 10% of outcomes (expected
+    shortfall): how much is lost, on average, when waiting goes badly.
+    p_large_loss is the probability of losing more than loss_limit.
+    """
+    p10 = np.quantile(margin, 0.10)
+    return {
+        "p10": p10,
+        "worst_10_mean": margin[margin <= p10].mean(),
+        "median": np.median(margin),
+        "mean": margin.mean(),
+        "p90": np.quantile(margin, 0.90),
+        "p_win": (margin > 0).mean(),
+        "p_large_loss": (margin < -loss_limit).mean(),
+    }
+
+
+def print_margin(title, margin, interval, loss_limit):
+    """Print the risk figures of one margin distribution and the uncertainty
+    of its median (which is not the range of outcomes)."""
     low, high = interval
+    r = risk_summary(margin, loss_limit)
     print(f"  {title}")
-    print(f"    10th percentile: {np.quantile(margin, 0.10):8.0f}")
-    print(f"    Median:          {np.median(margin):8.0f}   "
-          f"{INTERVAL:.0%} interval {low:.0f} to {high:.0f}, {interval_verdict(low, high)}")
-    print(f"    90th percentile: {np.quantile(margin, 0.90):8.0f}")
-    print(f"    Probability that waiting beats selling now: {(margin > 0).mean():.0%}")
+    print(f"    Average of the worst 10%: {r['worst_10_mean']:8.0f}")
+    print(f"    10th percentile:          {r['p10']:8.0f}")
+    print(f"    Median:                   {r['median']:8.0f}   uncertainty of the median "
+          f"({INTERVAL:.0%}, not the range of outcomes): {low:.0f} to {high:.0f}, "
+          f"{interval_verdict(low, high)}")
+    print(f"    Mean:                     {r['mean']:8.0f}")
+    print(f"    90th percentile:          {r['p90']:8.0f}")
+    print(f"    Probability that waiting beats selling now: {r['p_win']:.0%}")
+    print(f"    Probability of losing more than A${loss_limit:.0f}: {r['p_large_loss']:.0%}")
 
 
 def week_of_year(dates):
@@ -460,8 +489,12 @@ def main():
           f"{INTEREST_RATE:.0%} a year (A${interest:.0f}) and {MORTALITY:.0%} mortality "
           f"(A${mortality:.0f}).")
     print("  Neither case includes freight or commissions.")
-    print(f"  Interval: {INTERVAL:.0%} interval of the median, block bootstrap by "
-          f"calendar year ({BOOTSTRAP_REPS} replicates).")
+    loss_limit = LOSS_TOLERANCE_SHARE * price_now / 100 * LIVE_WEIGHT_KG
+    print(f"  Uncertainty of the median: {INTERVAL:.0%} interval, block bootstrap by calendar "
+          f"year ({BOOTSTRAP_REPS} replicates). It says how well the median is known, not "
+          f"how much one animal can gain or lose: for that, see the percentiles.")
+    print(f"  Large loss: more than A${loss_limit:.0f}, {LOSS_TOLERANCE_SHARE:.0%} of the animal's "
+          f"value (an assumption: set your own).")
 
     margins = {}
     for key, s in SCENARIOS.items():
@@ -480,9 +513,9 @@ def main():
         print(f"  Break-even price change (feed only, gain {s['live_gain']} kg/day): "
               f"{break_even_change(price_now, s['live_gain'], s['feed_cost']):+.1%}")
         print_margin(f"FEED ONLY (gain {s['live_gain']} kg/day):", margin,
-                     median_interval(changes, feed_only))
+                     median_interval(changes, feed_only), loss_limit)
         print_margin(f"FULL COSTS (gain {low}-{high} kg/day):", full,
-                     median_interval(changes, full_costs))
+                     median_interval(changes, full_costs), loss_limit)
 
         # Same scenario, but sampling only the last five years of changes.
         print(f"  Last five years only ({len(recent)} windows):")
@@ -490,7 +523,7 @@ def main():
             recent_margin = margin_of(recent)
             low_ci, high_ci = median_interval(recent, margin_of)
             print(f"    {name:10s} median {np.median(recent_margin):4.0f}, "
-                  f"{INTERVAL:.0%} interval {low_ci:.0f} to {high_ci:.0f} "
+                  f"uncertainty of the median {low_ci:.0f} to {high_ci:.0f} "
                   f"({interval_verdict(low_ci, high_ci)}), "
                   f"P(waiting wins) {(recent_margin > 0).mean():.0%}")
 

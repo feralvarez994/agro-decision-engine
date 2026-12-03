@@ -226,7 +226,8 @@ def test_media2_interval_verdict(low, high, verdict):
 def test_media2_report_flags_every_interval_that_crosses_0(report):
     """Every median printed by sell_or_wait.py has an interval, and its
     verdict agrees with the numbers."""
-    pattern = r"90% interval (-?\d+) to (-?\d+),? \(?(above 0|below 0|CROSSES 0)"
+    pattern = (r"uncertainty of the median(?: \(90%, not the range of outcomes\):)? "
+               r"(-?\d+) to (-?\d+),? \(?(above 0|below 0|CROSSES 0)")
     found = re.findall(pattern, report)
     # two scenarios x two cost cases x (all history, last five years)
     assert len(found) == 8, report
@@ -435,6 +436,29 @@ def test_report_prints_the_decision_rule_of_each_scenario(report, prices):
         assert float(match.group(1)) == round(100 * s.full_cost_break_even(p_now, sc), 1)
         assert "Each percentage point of price change is worth A$" in block
         assert "Cost of each kg gained" in block
+
+
+# --------------------------------------------------------------------------
+# Risk figures (critic review, option 3)
+# --------------------------------------------------------------------------
+
+def test_risk_summary_on_known_margins():
+    margin = np.arange(-50, 50, dtype=float)       # -50 .. 49, 100 values
+    r = s.risk_summary(margin, loss_limit=40)
+    assert r["worst_10_mean"] == pytest.approx(np.mean(np.arange(-50, -40)), abs=0.6)
+    assert r["mean"] == pytest.approx(-0.5)
+    assert r["p_win"] == pytest.approx(0.49)
+    assert r["p_large_loss"] == pytest.approx(0.10)   # -50 .. -41
+
+
+@pytest.mark.db
+def test_report_prints_risk_figures_and_labels_the_interval(report):
+    """Every cost case prints the tail, the mean and P(large loss), and the
+    interval is labelled as the uncertainty of the median."""
+    for label in ("Average of the worst 10%:", "Mean:", "Probability of losing more than A$"):
+        assert report.count(label) == 4, label        # 2 scenarios x 2 cost cases
+    assert report.count("not the range of outcomes") >= 4
+    assert "90% interval " not in report.replace("Uncertainty of the median: 90% interval", "")
 
 
 def test_baja7_compare_reuses_the_main_loader():
