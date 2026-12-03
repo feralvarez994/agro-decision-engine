@@ -158,8 +158,7 @@ BAND_CFG = CONFIG["heavy_steer_band"]
 
 @pytest.mark.db
 def test_heavy_steer_band_is_ordered_and_in_the_past(heavy_steer_weekly):
-    band = lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3),
-                               BAND_CFG["history_start"], BAND_CFG["quantiles"])
+    band = lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3), BAND_CFG["quantiles"])
     assert band["p05"] < band["p10"] < band["p25"] < band["p50"] < band["p90"]
     assert band["forecast_week"] + pd.Timedelta(days=6) < pd.Timestamp("2026-12-03")
 
@@ -169,7 +168,7 @@ def test_heavy_steer_rows_band_and_no_change(heavy_steer_weekly):
     """Option 6: predicted_price is the p50 with drift; a no_change row is
     logged next to it; p50_no_drift removes the mean change."""
     band, naive = lm.heavy_steer_forecasts(heavy_steer_weekly, date(2026, 12, 3),
-                                           BAND_CFG["history_start"], BAND_CFG["quantiles"])
+                                           BAND_CFG["quantiles"])
     assert band["predicted_price"] == band["p50"]
     assert (naive["model"], naive["predicted_price"]) == ("no_change", naive["price_now"])
     assert naive["forecast_week"] == band["forecast_week"]
@@ -177,7 +176,7 @@ def test_heavy_steer_rows_band_and_no_change(heavy_steer_weekly):
     visible = heavy_steer_weekly[heavy_steer_weekly.index + pd.Timedelta(days=6)
                                  < pd.Timestamp("2026-12-03")]
     changes = (visible.shift(-8) / visible - 1)
-    changes = changes[changes.index >= BAND_CFG["history_start"]].dropna()
+    changes = changes[changes.index >= lm.HISTORY_START].dropna()
     expected = band["price_now"] * (1 + changes.median() - changes.mean())
     assert band["p50_no_drift"] == pytest.approx(expected)
 
@@ -188,9 +187,24 @@ def test_every_logged_quantile_has_a_column():
     assert {"p05", "p25", "p50_no_drift"} <= set(mf.PRICE_COLUMNS)
 
 
+def test_history_start_has_one_definition():
+    """Option 8: the history start is defined only in live_model.py."""
+    import mla_heavy_steer_to_duckdb as load_heavy
+    import sell_or_wait
+    import sell_or_wait_compare
+    assert "history_start" not in CONFIG["heavy_steer_band"]
+    assert sell_or_wait.HISTORY_START is lm.HISTORY_START
+    assert sell_or_wait_compare.HISTORY_START is lm.HISTORY_START
+    assert load_heavy.HISTORY_START is lm.HISTORY_START
+    for path in ["src/simulation/sell_or_wait.py", "src/simulation/sell_or_wait_compare.py",
+                 "src/load/mla_heavy_steer_to_duckdb.py", "src/forecast/make_forecasts.py"]:
+        text = (ROOT / path).read_text(encoding="utf-8")
+        assert lm.HISTORY_START not in text, f"{path} repeats the history start date"
+
+
 def test_band_without_median_is_refused(heavy_steer_weekly):
     with pytest.raises(ValueError, match="0.5"):
-        lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3), "2010-01-01", [0.1, 0.9])
+        lm.heavy_steer_band(heavy_steer_weekly, date(2026, 12, 3), [0.1, 0.9])
 
 
 # --- Append-only log ---------------------------------------------------------
@@ -388,7 +402,7 @@ def test_config_change_bumps_only_its_series(model_repo):
     before = versions_in(model_repo)
     path = model_repo / "config" / "forecast_model.json"
     config = json.loads(path.read_text(encoding="utf-8"))
-    config["heavy_steer_band"]["history_start"] = "2015-01-01"
+    config["heavy_steer_band"]["quantiles"] = [0.1, 0.5, 0.9]
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     git(model_repo, "commit", "-q", "-am", "band")
     after = versions_in(model_repo)

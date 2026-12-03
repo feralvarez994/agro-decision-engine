@@ -48,13 +48,12 @@ import pandas as pd
 # The horizon and the heavy steer weekly prices are shared with the live
 # forecast band (src/forecast/live_model.py), so both use the same series.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
-from live_model import HORIZON_WEEKS, load_heavy_steer_weekly  # noqa: E402, F401
+from live_model import HISTORY_START, HORIZON_WEEKS, load_heavy_steer_weekly  # noqa: E402, F401
 
 DB_PATH = Path("data/agro.duckdb")
 OUTPUT_DIR = Path("docs")
 
 HORIZON_DAYS = HORIZON_WEEKS * 7
-HISTORY_START = "2010-01-01"   # only changes from this date onwards are used
 N_SIMULATIONS = 10_000
 RNG_SEED = 42                  # fixed seed makes the results reproducible
 

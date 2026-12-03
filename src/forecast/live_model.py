@@ -21,6 +21,11 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 HORIZON_WEEKS = 8   # how far ahead we forecast
+
+# First start week of the historical heavy steer 8-week changes. The only
+# definition: the live band, the sell-or-wait simulation, its comparison
+# script and the heavy steer load checks all import it from here.
+HISTORY_START = "2010-01-01"
 # Shallow trees and a low learning rate limit overfitting, which is a real
 # risk with only about 1,000 training weeks. config/forecast_model.json must
 # use the same values (checked by make_forecasts.py and tests/test_forecasts.py).
@@ -352,7 +357,7 @@ def quantile_column(q):
     return f"p{round(q * 100):02d}"
 
 
-def heavy_steer_band(prices, run_date, history_start, quantiles):
+def heavy_steer_band(prices, run_date, quantiles, history_start=HISTORY_START):
     """Return the sell-or-wait price band for the newest complete heavy steer week.
 
     The band is today's price times the historical HORIZON_WEEKS changes
@@ -384,11 +389,11 @@ def heavy_steer_band(prices, run_date, history_start, quantiles):
     return row
 
 
-def heavy_steer_forecasts(prices, run_date, history_start, quantiles):
+def heavy_steer_forecasts(prices, run_date, quantiles, history_start=HISTORY_START):
     """Return the two heavy steer rows of the log: the band, and the naive
     "no_change" forecast (the price stays the same), so that the band's p50
     can be scored against the simplest alternative."""
-    band = heavy_steer_band(prices, run_date, history_start, quantiles)
+    band = heavy_steer_band(prices, run_date, quantiles, history_start)
     naive = {
         "series": "heavy_steer", "model": "no_change", "forecast_week": band["forecast_week"],
         "price_now": band["price_now"], "predicted_price": band["price_now"], "train_rows": 0,

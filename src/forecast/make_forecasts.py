@@ -291,7 +291,7 @@ def main():
 
     band_cfg = config["heavy_steer_band"]
     heavy = live_model.heavy_steer_forecasts(live_model.load_heavy_steer_weekly(con), run_date,
-                                             band_cfg["history_start"], band_cfg["quantiles"])
+                                             band_cfg["quantiles"])
     require_fresh_week(heavy[0]["forecast_week"], run_date, config["max_data_age_days"])
     rows.extend(heavy)
 

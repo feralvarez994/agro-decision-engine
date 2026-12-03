@@ -23,11 +23,12 @@ import numpy as np
 import pandas as pd
 
 from sell_or_wait import (
-    DB_PATH, DRESSING_PERCENTAGE, HORIZON_DAYS, HORIZON_WEEKS, INTERVAL, LIVE_WEIGHT_KG,
+    DB_PATH, DRESSING_PERCENTAGE, HISTORY_START, HORIZON_DAYS, HORIZON_WEEKS, INTERVAL, LIVE_WEIGHT_KG,
     N_SIMULATIONS, RNG_SEED, SCENARIOS, load_heavy_steer_weekly, load_weekly_prices,
     median_interval,
 )
-WINDOWS = ["since 2010", "last 5 years", "since 2010, no drift"]
+SINCE_START = f"since {HISTORY_START[:4]}"
+WINDOWS = [SINCE_START, "last 5 years", f"{SINCE_START}, no drift"]
 
 
 def horizon_changes(prices):
@@ -42,8 +43,8 @@ def select_window(changes, window):
         changes: Historical price changes indexed by start week.
         window: One of the names in WINDOWS.
     """
-    since_2010 = changes[changes.index >= "2010-01-01"]
-    if window == "since 2010":
+    since_2010 = changes[changes.index >= HISTORY_START]
+    if window == SINCE_START:
         return since_2010
     if window == "last 5 years":
         return changes[changes.index >= changes.index.max() - pd.DateOffset(years=5)]
@@ -116,7 +117,7 @@ def comparison_table(series):
                 # calendar year. The "no drift" variant removes the drift of
                 # each resampled history, so its interval stays near its point.
                 drift_free = window.endswith("no drift")
-                history = select_window(changes, "since 2010") if drift_free else sample
+                history = select_window(changes, SINCE_START) if drift_free else sample
 
                 def margin_of(c, p=price_now, wn=weight_now, g=gain, fc=feed_cost, df=drift_free):
                     return simulate(p, remove_drift(c) if df else c, wn, wn + g, fc)[1]

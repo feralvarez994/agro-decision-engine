@@ -10,14 +10,19 @@ The script prints data checks, and compares the distribution of 8-week price
 changes of both indicators, which is what the simulation uses.
 """
 
+import sys
+from pathlib import Path
+
 import duckdb
 import pandas as pd
 
 from mla_to_duckdb import DB_PATH, load_indicator
 
+# The history start and the horizon are defined once, in the live model.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from live_model import HISTORY_START, HORIZON_WEEKS  # noqa: E402
+
 HEAVY_STEER_ID = 4
-HISTORY_START = "2010-01-01"   # the simulation uses changes from this date on
-HORIZON_WEEKS = 8
 
 
 def weekly_prices(daily, value_column):
@@ -114,7 +119,7 @@ def main():
 
     # The same comparison by period, to see whether the regimes differ.
     print("\nStandard deviation and median of the changes, by period:")
-    for start, end in [("2010-01-01", "2015-12-31"), ("2016-01-01", "2020-12-31"),
+    for start, end in [(HISTORY_START, "2015-12-31"), ("2016-01-01", "2020-12-31"),
                        ("2021-01-01", "2026-12-31")]:
         h = heavy_changes[start:end]
         e = eyci_changes[start:end]
