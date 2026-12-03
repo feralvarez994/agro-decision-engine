@@ -1,7 +1,7 @@
 """The validator's own checks (block 2). Raw-page tests run in tmp_path."""
 
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 
 import duckdb
 import pytest
@@ -185,3 +185,32 @@ def test_known_thin_trade_days_are_still_in_the_data(con):
     for table, days in v.KNOWN_THIN_TRADE.items():
         thin = {d for d, _, _ in v.thin_trade_days(con, table)}
         assert set(days) <= thin, (table, set(days) - thin)
+
+
+@pytest.mark.parametrize("last_day, expected", [
+    (date(2026, 12, 3), "PASS"),   # today: the RBA published 3 December on 3 December
+    (date(2026, 12, 2), "PASS"),
+    (date(2026, 12, 4), "FAIL"),   # tomorrow is still in the future
+])
+def test_no_future_dates_allows_today(statuses, last_day, expected):
+    v.check_no_future_dates(last_day, today=date(2026, 12, 3))
+    assert statuses == [expected]
+
+
+def test_freshness_with_a_row_dated_today_passes_both_checks(statuses):
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (d DATE)")
+    con.execute("INSERT INTO t VALUES (DATE '2026-12-03')")
+    v.check_freshness(con, "AUD/USD", "t", "d", today=date(2026, 12, 3))
+    assert statuses == ["PASS", "PASS"]
+
+
+@pytest.mark.parametrize("utc_instant, brisbane_date", [
+    (datetime(2026, 12, 2, 20, 0, tzinfo=timezone.utc), date(2026, 12, 3)),  # 06:00 AEST
+    (datetime(2026, 12, 3, 13, 59, tzinfo=timezone.utc), date(2026, 12, 3)),  # 23:59 AEST
+    (datetime(2026, 12, 3, 14, 0, tzinfo=timezone.utc), date(2026, 12, 4)),   # midnight AEST
+])
+def test_today_is_the_date_in_brisbane_whatever_the_machine_zone(utc_instant, brisbane_date):
+    """A machine in UTC at 20:00 on 2 December is already on 3 December in
+    Brisbane; the checks must use the Brisbane date."""
+    assert v.today_in_australia(utc_instant) == brisbane_date

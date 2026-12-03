@@ -8,12 +8,18 @@ reads the database and the raw MLA pages, it never changes them.
 import json
 import sys
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import duckdb
 
 DB_PATH = Path("data/agro.duckdb")
+
+# "Today" for the date checks is the date in Brisbane (AEST, UTC+10, no
+# daylight saving), not the date of the machine: MLA and the RBA publish on
+# Australian dates, and a machine in UTC is a day behind until 10:00 AEST.
+AUSTRALIA_TZ = ZoneInfo("Australia/Brisbane")
 MLA_RAW_DIR = Path("data/raw/mla")
 STATUSES = []
 
@@ -66,6 +72,19 @@ KNOWN_THIN_TRADE = {
 def in_year_end_break(day):
     """Tell whether a date falls in the window where the year-end pause starts."""
     return (day.month == 12 and day.day >= 15) or (day.month == 1 and day.day <= 5)
+
+
+def today_in_australia(now=None):
+    """Return today's date in Brisbane. `now` is an aware datetime (for tests)."""
+    return (now or datetime.now(timezone.utc)).astimezone(AUSTRALIA_TZ).date()
+
+
+def check_no_future_dates(last, today=None):
+    """FAIL if the newest date is after today in Australia. Today itself is
+    allowed: the RBA and MLA publish the day's value on the same day."""
+    today = today or today_in_australia()
+    check("No dates in the future (today allowed, Australian date)", last <= today,
+          f"last date {last}, today {today} in Brisbane")
 
 
 def check(name, passed, detail="", level="FAIL"):
@@ -139,7 +158,7 @@ def check_silo(con):
     check("Temperatures between -10 and 50 C", bad_temp == 0, f"{bad_temp} days")
 
     last = scalar(con, "SELECT CAST(MAX(date) AS DATE) FROM raw_silo_daily")
-    check("No dates in the future", last < date.today(), f"last date {last}")
+    check_no_future_dates(last)
 
     code_75 = scalar(con, """
         SELECT COUNT(*) FROM raw_silo_daily
@@ -174,7 +193,7 @@ def check_mla_eyci(con):
     check_price_jumps(con, "raw_mla_indicator_daily")
 
     last = scalar(con, "SELECT CAST(MAX(calendar_date) AS DATE) FROM raw_mla_indicator_daily")
-    check("No dates in the future", last < date.today(), f"last date {last}")
+    check_no_future_dates(last)
 
 
 def check_market(con):
@@ -303,9 +322,9 @@ def check_freshness(con, label, table, date_column, today=None):
     series that stopped on 24 December is not stale on 6 January.
 
     Args:
-        today: The reference date; defaults to today (a parameter for tests).
+        today: The reference date; defaults to today in Brisbane (a parameter for tests).
     """
-    today = today or date.today()
+    today = today or today_in_australia()
     last = scalar(con, f"SELECT CAST(MAX({date_column}) AS DATE) FROM {table}")
     age = (today - last).days
     allowed = MAX_AGE_DAYS[label]
@@ -315,7 +334,7 @@ def check_freshness(con, label, table, date_column, today=None):
         note = ", year-end break allowed"
     check(f"Fresh data: newest row at most {allowed} days old{note}",
           age <= allowed, f"last date {last}, {age} days old")
-    check("No dates in the future", last < today, f"last date {last}")
+    check_no_future_dates(last, today)
 
 
 def check_heavy_steer(con):
