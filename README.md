@@ -194,10 +194,11 @@ recommendation.
   the changes are drawn without regard to the season or the current price
   level. For the season, `sell_or_wait.py` shows a stress test next to the
   pooled result.
-- The year-end break removes about 40 of the 851 heavy steer 8-week windows
-  since 2010: those that start or end in the Christmas or New Year week. A
-  check that rebuilt them from the last published day of each incomplete
-  week found them more volatile than the complete windows (standard
+- The year-end break removes 51 of the 863 heavy steer 8-week windows since
+  2010: those that start or end in the Christmas or New Year week.
+  `src/simulation/year_end_windows.py` rebuilds them from the last published
+  day of each incomplete week and finds them more volatile than the complete
+  windows (standard
   deviation of the 8-week change 10.2% against 8.0%, leaving out the windows
   that use three holiday values that jump more than 10% from the day before:
   25 December 2014, 26 December 2017 and 25 December 2024). The 8-week
@@ -244,6 +245,7 @@ python src/model/baseline_vs_climate.py
 python src/model/rolling_evaluation_fx.py
 python src/simulation/sell_or_wait.py
 python src/simulation/sell_or_wait_compare.py
+python src/simulation/year_end_windows.py
 python -m pytest tests
 ```
 

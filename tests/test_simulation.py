@@ -547,6 +547,29 @@ def test_report_prints_risk_figures_and_labels_the_interval(report):
     assert "90% interval " not in rest
 
 
+# --------------------------------------------------------------------------
+# Year-end windows diagnostic (critic review, V8)
+# --------------------------------------------------------------------------
+
+@pytest.mark.db
+def test_readme_quotes_the_year_end_diagnostic(con):
+    """The README Limitations figures come from src/simulation/year_end_windows.py."""
+    import year_end_windows as y
+    r = y.summary(con)
+    text = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    match = re.search(r"removes (\d+) of the (\d+) heavy steer 8-week windows", text)
+    assert match, "README no longer quotes the lost windows"
+    assert (int(match.group(1)), int(match.group(2))) == (r["windows_lost"], r["windows_possible"])
+    match = re.search(r"8-week change (\d+\.\d)% against (\d+\.\d)%, leaving out the windows "
+                      r"that use three holiday values", text)
+    assert match, "README no longer quotes the volatility comparison"
+    assert (float(match.group(1)), float(match.group(2))) == (
+        round(100 * r["sd_recoverable_clean"], 1), round(100 * r["sd_complete"], 1))
+    assert len(r["outlier_days"]) == 3
+    for day in r["outlier_days"]:
+        assert f"{day.day} December {day.year}" in text, day
+
+
 def test_baja7_compare_reuses_the_main_loader():
     """BAJA 7 - sell_or_wait_compare.py:27, 31-47 copy the constant and loader."""
     assert c.load_heavy_steer_weekly is s.load_heavy_steer_weekly
