@@ -106,7 +106,9 @@ predicting a single price. Public data only: no farm-level data.
    run if the git tree is not clean, the validator reports a FAIL or the data
    is stale. The model it runs (features, training and price band) lives in
    `src/forecast/live_model.py`, which the experiments import too, so they
-   evaluate exactly the logged features.
+   evaluate exactly the logged features. `docs/forecast_protocol.md` fixes,
+   before the first row, how the log will be scored and what result would
+   lead to adopting or retiring a model.
 8. `tests/` checks the pipeline, the evaluation protocol and the simulation.
 
 ## Data quality findings
@@ -200,7 +202,7 @@ recommendation.
 ## Next steps
 
 - Score the logged forecasts once their outcomes are published (from January
-  2027).
+  2027), following `docs/forecast_protocol.md`.
 - Add more climate locations and rainfall anomalies.
 - Replace the assumed live weight and published budgets with real farm figures.
 - Build a distribution-focused dashboard.

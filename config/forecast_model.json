@@ -1,6 +1,7 @@
 {
   "description": "Frozen definition of the live 8-week forecasts. A change to a series section (eyci, heavy_steer_band) or to horizon_weeks, or to a file listed in MODEL_FILES of src/forecast/make_forecasts.py, produces a new model_version for that series in forecasts/forecast_log.csv, scored separately from the old one. Committing the log does not change it.",
   "frozen_on": "2026-12-03",
+  "scoring_protocol": "docs/forecast_protocol.md (not hashed: it never changes a model_version)",
   "horizon_weeks": 8,
   "eyci": {
     "target": "EYCI weekly price (c/kg cwt), week of the forecast + 8 weeks",

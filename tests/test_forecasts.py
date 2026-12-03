@@ -33,6 +33,18 @@ def test_config_features_match_evaluated_variants(con):
     mf.require_same_features(CONFIG["eyci"]["models"], variants)  # raises if not
 
 
+def test_protocol_documents_every_log_column_and_model():
+    """Option 7: the scoring protocol explains every column and model, and
+    the config points to it outside the hashed sections."""
+    protocol = (ROOT / "docs" / "forecast_protocol.md").read_text(encoding="utf-8")
+    for column in mf.LOG_COLUMNS:
+        assert f"`{column}`" in protocol, f"protocol does not explain {column}"
+    for model in list(CONFIG["eyci"]["models"]) + ["no_change", "bootstrap_since_2010"]:
+        assert f"`{model}`" in protocol, f"protocol does not name {model}"
+    assert CONFIG["scoring_protocol"].startswith("docs/forecast_protocol.md")
+    assert "scoring_protocol" not in mf.CONFIG_SECTIONS.values()
+
+
 def test_log_in_repo_has_expected_header():
     with (ROOT / "forecasts" / "forecast_log.csv").open(newline="", encoding="utf-8") as f:
         assert next(csv.reader(f)) == mf.LOG_COLUMNS

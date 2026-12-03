@@ -4,7 +4,9 @@ This is the only source of out-of-sample evidence: every year up to 2026 was
 seen while the models were designed (see rolling_evaluation_fx.py). Each
 forecast is written BEFORE its outcome exists, and the log is versioned in
 git, so the commit date proves when it was made. The forecasts are scored
-later, once their outcome is published (score_forecasts.py, from January 2027).
+later, once their outcome is published (score_forecasts.py, from January 2027),
+following docs/forecast_protocol.md, which fixes in advance how they are
+scored and what result would lead to adopting or retiring a model.
 
 What is logged, for the latest complete week:
 - EYCI price in 8 weeks: the naive baseline, R_base and the selected
