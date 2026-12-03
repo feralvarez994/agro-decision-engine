@@ -9,7 +9,8 @@ Raw means we save the response exactly as received. Cleaning happens later.
 
 import os
 import sys
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import requests
@@ -32,6 +33,37 @@ LOCATIONS = {
 START_DATE = "20000101"  # format YYYYMMDD, as required by the API
 # SILO data is available up to yesterday, so we use today minus one day.
 END_DATE = (date.today() - timedelta(days=1)).strftime("%Y%m%d")
+
+# A temporary server problem (status 429 or 5xx, a timeout or a dropped
+# connection) is retried, waiting RETRY_WAIT_SECONDS x attempt in between.
+MAX_ATTEMPTS = 3
+RETRY_WAIT_SECONDS = 10
+
+
+def expected_rows(start=None, finish=None):
+    """Number of days from start to finish, both included (one row per day)."""
+    start = datetime.strptime(start or START_DATE, "%Y%m%d").date()
+    finish = datetime.strptime(finish or END_DATE, "%Y%m%d").date()
+    return (finish - start).days + 1
+
+
+def get_with_retries(params):
+    """Send the request, retrying temporary failures. Other client errors
+    (for example 401 or 404) are raised at once: repeating will not help."""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            response = requests.get(BASE_URL, params=params, timeout=120)
+            temporary = response.status_code == 429 or response.status_code >= 500
+            if not temporary or attempt == MAX_ATTEMPTS:
+                response.raise_for_status()
+                return response
+            reason = f"status {response.status_code}"
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            reason = type(exc).__name__
+        print(f"  {reason}, retrying ({attempt + 1} of {MAX_ATTEMPTS})")
+        time.sleep(RETRY_WAIT_SECONDS * attempt)
 
 
 def fetch_point(name, lat, lon, email):
@@ -56,12 +88,18 @@ def fetch_point(name, lat, lon, email):
         "password": "apirequest",  # any alphanumeric string works for Data Drill
     }
 
-    # Send the request. The timeout stops the script from waiting forever.
-    response = requests.get(BASE_URL, params=params, timeout=120)
+    # Send the request (temporary server errors are retried). If it still
+    # fails, stop here with a clear message instead of saving a broken file.
+    response = get_with_retries(params)
 
-    # If the server answered with an error (for example 500), stop here
-    # with a clear message instead of saving a broken file.
-    response.raise_for_status()
+    # A complete answer has a header and one row per requested day. Anything
+    # shorter (a cut connection, an error page sent with status 200) is
+    # rejected and nothing is written.
+    rows = [line for line in response.text.splitlines()[1:] if line.strip()]
+    expected = expected_rows()
+    if len(rows) != expected:
+        raise ValueError(f"{name}: SILO answered {len(rows)} rows, expected {expected} "
+                         f"(one per day from {START_DATE} to {END_DATE}); file not saved")
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)  # create the folder if missing
     path = RAW_DIR / f"{name}_{START_DATE}_{END_DATE}.csv"

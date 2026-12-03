@@ -18,10 +18,18 @@ relative measures (percentage changes and distance to the 52-week average).
 The exchange rate is not included.
 """
 
+import sys
+from pathlib import Path
+
 import duckdb
 import pandas as pd
 
-from baseline_vs_climate import DB_PATH, HORIZON_WEEKS, build_dataset, evaluate
+# The shared model code lives in src/forecast/live_model.py.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
+from baseline_vs_climate import (  # noqa: E402
+    DB_PATH, HOLDOUT_START, evaluate, targets_known_before,
+)
+from live_model import BEEF_90CL, HORIZON_WEEKS, build_dataset  # noqa: E402
 
 FIRST_TEST_YEAR = 2012
 MIN_TEST_WEEKS = 20  # skip years with too few test weeks to be meaningful
@@ -29,7 +37,7 @@ MIN_TEST_WEEKS = 20  # skip years with too few test weeks to be meaningful
 # Prefix for the feature names -> (DuckDB table, series name in that table).
 MARKET_SERIES = {
     "cme_feeder": ("raw_mla_us_cattle", "CME Feeder Cattle Index"),
-    "beef_90cl": ("raw_mla_us_imported_beef", "90CL Boneless Beef, NZ/Australia"),
+    "beef_90cl": BEEF_90CL,
 }
 
 
@@ -122,7 +130,8 @@ def main():
     }
 
     rows = []
-    for year in range(FIRST_TEST_YEAR, data.index.max().year + 1):
+    # Stop before the 2024-2026 period (see HOLDOUT_START).
+    for year in range(FIRST_TEST_YEAR, HOLDOUT_START.year):
         test_start = pd.Timestamp(f"{year}-01-01")
         test_end = pd.Timestamp(f"{year + 1}-01-01")
 
@@ -130,6 +139,7 @@ def main():
         # looks 8 weeks ahead and must not reach into the test year.
         train = data[data.index < test_start - pd.Timedelta(weeks=HORIZON_WEEKS)]
         test = data[(data.index >= test_start) & (data.index < test_end)]
+        test = targets_known_before(test, HOLDOUT_START)
         if len(test) < MIN_TEST_WEEKS:
             continue
 

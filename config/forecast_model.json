@@ -1,0 +1,30 @@
+{
+  "description": "Frozen definition of the live 8-week forecasts. A change to a series section (eyci, heavy_steer_band) or to horizon_weeks, or to a file listed in MODEL_FILES of src/forecast/make_forecasts.py, produces a new model_version for that series in forecasts/forecast_log.csv, scored separately from the old one. Committing the log does not change it.",
+  "frozen_on": "2026-12-03",
+  "scoring_protocol": "docs/forecast_protocol.md (not hashed: it never changes a model_version)",
+  "horizon_weeks": 8,
+  "eyci": {
+    "target": "EYCI weekly price (c/kg cwt), week of the forecast + 8 weeks",
+    "selected_by": "src/model/rolling_evaluation_fx.py, lowest development MAE 2012-2023",
+    "models": {
+      "baseline": [],
+      "R_base": [
+        "price_change_4w", "price_vs_52w", "week_of_year"
+      ],
+      "R_clim_fx": [
+        "price_change_4w", "price_vs_52w", "week_of_year",
+        "rain_4w_central_qld", "rain_12w_central_qld", "rain_26w_central_qld", "max_temp_8w_central_qld",
+        "rain_4w_riverina_nsw", "rain_12w_riverina_nsw", "rain_26w_riverina_nsw", "max_temp_8w_riverina_nsw",
+        "aud_usd_change_4w", "aud_usd_change_12w", "aud_usd_vs_52w"
+      ]
+    },
+    "hyperparameters": {
+      "max_depth": 3, "learning_rate": 0.05, "max_iter": 200, "random_state": 42
+    }
+  },
+  "heavy_steer_band": {
+    "description": "Sell-or-wait simulation band: today's heavy steer price times the historical 8-week changes (src/simulation/sell_or_wait.py). Logged with a naive no_change row; predicted_price is the p50 (with drift), p50_no_drift the median with the mean change removed. The history start is HISTORY_START in src/forecast/live_model.py.",
+    "quantiles": [0.05, 0.1, 0.25, 0.5, 0.9]
+  },
+  "max_data_age_days": 14
+}

@@ -1,0 +1,1 @@
+run_at,model_version,git_commit,config_sha256,library_versions,series,model,forecast_week,target_week,target_known_on,price_now,predicted_price,p05,p10,p25,p50,p90,p50_no_drift,train_rows,data_last_week
