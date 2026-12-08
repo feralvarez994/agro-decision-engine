@@ -187,7 +187,7 @@ def test_media1_readme_figures_are_reproduced(prices, key):
     test, then feed only."""
     expected = readme_figures()[key]
     sc = s.SCENARIOS[key]
-    last = prices.dropna().index.max()
+    last = s.decision_week(prices)
     p_now = prices.loc[last]
     changes = s.historical_changes(prices, H)
     season = s.season_changes(changes, last)
@@ -239,7 +239,7 @@ def test_media2_block_bootstrap_sees_years_that_move_together():
 
 @pytest.mark.db
 def test_media2_interval_is_reproducible_and_contains_the_median(prices):
-    p_now = prices.loc[prices.dropna().index.max()]
+    p_now = prices.loc[s.decision_week(prices)]
     changes = s.historical_changes(prices, H)
     for sc in s.SCENARIOS.values():
         def margin_of(ch, sc=sc):
@@ -306,7 +306,7 @@ def test_media2_results_do_not_depend_on_the_seed(prices, monkeypatch):
     """MEDIA 2 - RNG_SEED = 42 (sell_or_wait.py:46). With 10,000 draws the
     Monte Carlo s.d. of P(win) is ~0.5 points, so across 50 seeds the range
     should stay under 3 points. Larger means the reported figure is seed noise."""
-    last = prices.dropna().index.max()
+    last = s.decision_week(prices)
     changes = s.historical_changes(prices, H)
     sc = s.SCENARIOS["pasture"]
     p_win = []
@@ -334,7 +334,7 @@ def test_media3_season_of_decision_has_same_distribution(prices):
     windows rejected in 58% of placebo seasons (docs/critic_review.md)."""
     import season_analysis as sa
     table = sa.year_week_table(prices)
-    week = int(s.week_of_year(pd.DatetimeIndex([prices.dropna().index.max()]))[0])
+    week = int(s.week_of_year(pd.DatetimeIndex([s.decision_week(prices)]))[0])
     weeks = [(week - 1 + d) % 52 + 1 for d in range(-s.SEASON_WEEKS, s.SEASON_WEEKS + 1)]
     res = [sa.arc_test(table.to_numpy(), weeks, n_perm=2000, seed=seed) for seed in sa.SEEDS]
     p = max(r["p_two"] for r in res)
@@ -374,7 +374,7 @@ def test_media4_program_computes_full_costs(prices, key):
     assert sc["gain_range"] == FULL_COST_ASSUMPTIONS[key]
     assert (s.INTEREST_RATE, s.MORTALITY) == (0.07, 0.01)
 
-    p_now = prices.loc[prices.dropna().index.max()]
+    p_now = prices.loc[s.decision_week(prices)]
     changes = s.historical_changes(prices, H)
     rng = np.random.default_rng(s.RNG_SEED)
     drawn = rng.choice(changes.to_numpy(), s.N_SIMULATIONS)
@@ -427,7 +427,7 @@ def test_media9_report_shows_count_and_mark(report, prices):
                       r"of week (\d+) \(typical (\d+)\): (normal|LOW CONFIDENCE)", report)
     assert match, "sell_or_wait.py no longer reports the season coverage"
     count, week, typical, mark = match.groups()
-    last = prices.dropna().index.max()
+    last = s.decision_week(prices)
     expected = s.season_coverage(s.historical_changes(prices, H), last)
     assert int(week) == s.week_of_year([last])[0]
     assert (int(count), int(typical)) == (expected[0], round(expected[1]))
@@ -463,7 +463,7 @@ def test_full_cost_break_even_gives_zero_average_margin(prices, key):
     """At the break-even change, the average full-cost margin is zero, and
     each point of price change is worth per_point dollars."""
     sc = s.SCENARIOS[key]
-    p_now = prices.loc[prices.dropna().index.max()]
+    p_now = prices.loc[s.decision_week(prices)]
     rule = s.decision_rule(p_now, sc)
     at_break_even = pd.Series([rule["break_even"]] * 10)
     margins = s.simulate_full_cost_margin(p_now, at_break_even, sc)
@@ -477,7 +477,7 @@ def test_full_cost_break_even_gives_zero_average_margin(prices, key):
 
 @pytest.mark.db
 def test_report_prints_the_decision_rule_of_each_scenario(report, prices):
-    p_now = prices.loc[prices.dropna().index.max()]
+    p_now = prices.loc[s.decision_week(prices)]
     for sc in s.SCENARIOS.values():
         block = report.split(f"Scenario: {sc['label']}")[1].split("Scenario:")[0]
         match = re.search(r"DECISION RULE \(full costs\): wait only if .* \(break-even ([+-]\d+\.\d)%\)", block)
@@ -532,7 +532,7 @@ def test_report_shows_the_season_stress_test(report, prices):
     assert match, report
     low, high, status = float(match.group(1)), float(match.group(2)), match.group(3)
     assert (status == "established") == (low > 0 or high < 0)
-    last = prices.dropna().index.max()
+    last = s.decision_week(prices)
     point, lo, hi = s.season_difference(s.historical_changes(prices, H), last)
     assert (round(100 * lo, 1), round(100 * hi, 1)) == (low, high)
     assert report.count(f"SEASON STRESS TEST, only the") == 2
@@ -594,3 +594,30 @@ def test_baja7_compare_reuses_the_main_loader():
     """BAJA 7 - sell_or_wait_compare.py:27, 31-47 copy the constant and loader."""
     assert c.load_heavy_steer_weekly is s.load_heavy_steer_weekly
     assert c.LIVE_WEIGHT_KG == s.LIVE_WEIGHT_KG
+
+
+@pytest.mark.db
+def test_script_tests_compare_and_dashboard_use_the_same_decision_week(con, prices, report):
+    """One function, sell_or_wait.decision_week, defines the decision week.
+    The printed report, decision_inputs, the tests' prices, the comparison and
+    the dashboard band all give the published week and its price."""
+    import dashboard_tables as d
+
+    week, price = s.PUBLISHED_AS_OF, 487.66
+    m = re.search(r"latest price (\d+\.\d) c/kg live weight \(week of (\d{4}-\d{2}-\d{2})\)", report)
+    assert m, "the report no longer prints the decision week"
+    assert pd.Timestamp(m.group(2)) == week
+    assert float(m.group(1)) == pytest.approx(price, abs=0.05)
+
+    inputs = s.decision_inputs(con)
+    assert inputs["last_week"] == week == s.decision_week(prices)
+    assert inputs["price_now"] == pytest.approx(price, abs=0.005)
+    assert prices.loc[s.decision_week(prices)] == pytest.approx(price, abs=0.005)
+
+    heavy, _ = c.load_series(con)["Heavy steer (c/kg lwt)"]
+    assert s.decision_week(heavy) == week
+    assert heavy.loc[s.decision_week(heavy)] == pytest.approx(price, abs=0.005)
+
+    band = d.band_table(con, d.band_run_date(s.PUBLISHED_AS_OF)).iloc[0]
+    assert band.forecast_week == week.date().isoformat()
+    assert band.price_now == pytest.approx(price, abs=0.005)

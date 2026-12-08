@@ -545,6 +545,14 @@ def prices_as_of(prices, as_of=PUBLISHED_AS_OF):
     return prices[prices.index <= pd.Timestamp(as_of)]
 
 
+def decision_week(prices):
+    """Return the week of the decision: the newest complete week of a weekly
+    series (load_heavy_steer_weekly keeps only weeks with 7 days of price).
+    Cut the series with prices_as_of first to get the published week. The
+    script, the comparison, the dashboard export and the tests all use this."""
+    return prices.dropna().index.max()
+
+
 def decision_inputs(con, as_of=PUBLISHED_AS_OF):
     """Return what every result of the simulation starts from, as a dict:
     prices (weekly heavy steer up to the week `as_of`), last_week (newest
@@ -552,7 +560,7 @@ def decision_inputs(con, as_of=PUBLISHED_AS_OF):
     HISTORY_START that end by then) and loss_limit (A$ per animal that counts
     as a large loss). By default the published week; "latest" for all data."""
     prices = prices_as_of(load_heavy_steer_weekly(con), as_of)
-    last_week = prices.dropna().index.max()
+    last_week = decision_week(prices)
     price_now = prices.loc[last_week]
     return {
         "prices": prices, "last_week": last_week, "price_now": price_now,

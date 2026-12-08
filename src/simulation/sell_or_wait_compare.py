@@ -25,7 +25,7 @@ import pandas as pd
 from sell_or_wait import (
     DB_PATH, DRESSING_PERCENTAGE, HISTORY_START, HORIZON_DAYS, HORIZON_WEEKS, INTERVAL, LIVE_WEIGHT_KG,
     N_SIMULATIONS, PUBLISHED_AS_OF, RNG_SEED, SCENARIOS, load_heavy_steer_weekly, load_weekly_prices,
-    median_interval, prices_as_of,
+    decision_week, median_interval, prices_as_of,
 )
 SINCE_START = f"since {HISTORY_START[:4]}"
 WINDOWS = [SINCE_START, "last 5 years", f"{SINCE_START}, no drift"]
@@ -104,7 +104,7 @@ def comparison_table(series):
     """
     rows = []
     for name, (prices, factor) in series.items():
-        price_now = prices.dropna().iloc[-1]
+        price_now = prices.loc[decision_week(prices)]
         weight_now = LIVE_WEIGHT_KG * factor
         changes = horizon_changes(prices)
         for scenario in SCENARIOS.values():
@@ -150,7 +150,7 @@ def main():
     print(f"Animal: {LIVE_WEIGHT_KG:.0f} kg live ({LIVE_WEIGHT_KG * DRESSING_PERCENTAGE:.0f} kg carcass "
           f"at {DRESSING_PERCENTAGE:.0%}), waiting {HORIZON_WEEKS} weeks\n")
     for name, (prices, factor) in series.items():
-        price_now = prices.dropna().iloc[-1]
+        price_now = prices.loc[decision_week(prices)]
         print(f"{name}: latest price {price_now:.1f}, animal worth "
               f"A${price_now / 100 * LIVE_WEIGHT_KG * factor:,.0f} today")
 
