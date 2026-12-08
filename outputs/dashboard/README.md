@@ -115,7 +115,7 @@ pattern is exploratory: it comes from 2010-2019 and does not repeat since 2020
 | `difference` | number | `season_median_change` minus `all_median_change`. |
 | `difference_low` | number | Low end of the 90% interval of the difference (block bootstrap by year). |
 | `difference_high` | number | High end of that interval. |
-| `difference_established` | true/false | The interval excludes 0. Uncorrected for the 52 weeks: see the note above. |
+| `interval_excludes_zero_uncorrected` | true/false | The interval excludes 0. Not corrected for the 52 weeks tested; exploratory. Do not read as an established seasonal effect. |
 | `is_decision_week` | true/false | The week of the newest complete price week (today's decision). |
 
 ## season_year_week.csv

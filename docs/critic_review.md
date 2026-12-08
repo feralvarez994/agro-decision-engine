@@ -1,5 +1,8 @@
 # Revisión crítica: devils-advocate y decision-value-reviewer
 
+> **2026-12-08.** Superseded: the year-end diagnostic later counted 50 of 862 windows,
+> after excluding an in-progress week. The original text below is kept as written.
+
 > Foto del estado a 982cad9. Algunas cifras fueron corregidas después
 > (por ejemplo, las ventanas perdidas por fin de año son 51 de 863);
 > ver README para los valores vigentes.

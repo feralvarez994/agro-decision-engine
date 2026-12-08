@@ -43,7 +43,7 @@ EXPECTED = {
         ("low_confidence", "bool"), ("season_median_change", "float64"),
         ("all_median_change", "float64"), ("difference", "float64"),
         ("difference_low", "float64"), ("difference_high", "float64"),
-        ("difference_established", "bool"), ("is_decision_week", "bool"),
+        ("interval_excludes_zero_uncorrected", "bool"), ("is_decision_week", "bool"),
     ],
     "season_year_week": [
         ("year", "int64"), ("iso_week", "int64"), ("window_start", "object"),
