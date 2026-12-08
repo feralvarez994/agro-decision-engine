@@ -45,6 +45,11 @@ EXPECTED = {
         ("difference_low", "float64"), ("difference_high", "float64"),
         ("difference_established", "bool"), ("is_decision_week", "bool"),
     ],
+    "season_year_week": [
+        ("year", "int64"), ("iso_week", "int64"), ("window_start", "object"),
+        ("change_8w", "float64"), ("crosses_year_end", "bool"),
+        ("beats_break_even_feedlot", "bool"), ("beats_break_even_pasture", "bool"),
+    ],
 }
 EXPECTED_LOG = [
     "run_at", "model_version", "git_commit", "config_sha256", "library_versions",
@@ -125,3 +130,36 @@ def test_written_csv_reads_back_with_the_same_columns(tables, tmp_path):
     assert list(log.columns) == EXPECTED_LOG
     assert (tmp_path / f"{d.LOG_COPY}.csv").read_bytes() == d.LOG_PATH.read_bytes()
     assert len(paths) == len(d.SCHEMAS) + 1
+
+
+@pytest.mark.db
+def test_window_table_has_one_row_per_simulated_window(con):
+    """One row per change the simulation draws from (812 on 3 December 2026,
+    one more each week), with the windows that span New Year marked."""
+    inputs = s.decision_inputs(con)
+    w = d.window_table(inputs)
+    assert list(zip(w.columns, w.dtypes.astype(str))) == EXPECTED["season_year_week"]
+    changes = inputs["changes"]
+    assert len(w) == len(changes) >= 812
+    assert w["window_start"].is_unique
+    assert w["change_8w"].to_numpy() == pytest.approx(changes.to_numpy())
+    # Crossing, checked independently: the window's two days are the Sundays
+    # of the start week and of the week 8 weeks later.
+    start = pd.to_datetime(w["window_start"])
+    first = start + pd.Timedelta(days=6)
+    last = start + pd.Timedelta(days=6 + 7 * s.HORIZON_WEEKS)
+    crosses = first.dt.year != last.dt.year
+    assert (w["crosses_year_end"] == crosses).all()
+    assert 0 < w["crosses_year_end"].sum() < len(w)
+    for _, row in w[w["crosses_year_end"]].iterrows():
+        jan_1 = pd.Timestamp(year=row.year + 1, month=1, day=1)
+        assert pd.Timestamp(row.window_start) < jan_1 <= pd.Timestamp(row.window_start) + pd.Timedelta(weeks=9)
+
+
+@pytest.mark.db
+def test_window_table_break_even_marks(con):
+    inputs = s.decision_inputs(con)
+    w = d.window_table(inputs)
+    for key, scenario in s.SCENARIOS.items():
+        be = s.full_cost_break_even(inputs["price_now"], scenario)
+        assert (w[f"beats_break_even_{key}"] == (w["change_8w"] > be)).all(), key

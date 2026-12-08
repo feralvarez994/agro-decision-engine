@@ -113,6 +113,25 @@ pattern is exploratory: it comes from 2010-2019 and does not repeat since 2020
 | `difference_established` | true/false | The interval excludes 0. Uncorrected for the 52 weeks: see the note above. |
 | `is_decision_week` | true/false | The week of the newest complete price week (today's decision). |
 
+## season_year_week.csv
+
+One row per historical 8-week window the simulation draws from: the same
+changes as `sell_or_wait.py` (complete price weeks since 2010; about 810,
+one more each week). Windows that start or end in a week cut by the
+year-end break are not in the simulation, so they are not here either.
+For a year x week heat map, or to see which years make the seasonal
+pattern. Only percentage changes: no prices.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `year` | integer | Calendar year of `window_start`. A Monday in late December can carry ISO week 1. |
+| `iso_week` | integer | ISO week of `window_start` (week 53 counted as 52). |
+| `window_start` | date | Monday of the week the window starts from. |
+| `change_8w` | number | Change of the heavy steer price over the next 8 weeks (fraction): last day of the week 8 weeks later against the last day of the start week. |
+| `crosses_year_end` | true/false | The two days of the change fall in different calendar years (the window spans New Year). These windows are complete: the year-end break cuts none of their two weeks. |
+| `beats_break_even_feedlot` | true/false | `change_8w` is above today's full-cost break-even of the feedlot scenario (`break_even_change` in `decision_summary.csv`): waiting would have paid, at today's price and costs, on average over the gain range. |
+| `beats_break_even_pasture` | true/false | Same for the pasture scenario. |
+
 ## forecast_log.csv
 
 An unchanged copy of `forecasts/forecast_log.csv`, the forward forecast log.

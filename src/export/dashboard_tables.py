@@ -8,6 +8,7 @@ make_forecasts.py logs:
   margin_simulations.csv   simulated A$ per animal, by scenario and cost case
   decision_summary.csv     break-even and risk figures, by scenario and cost case
   season_by_week.csv       season coverage and difference, by decision week
+  season_year_week.csv     every historical 8-week change, by year and week
   forecast_log.csv         a copy of forecasts/forecast_log.csv
 
 Only derived data is written: no daily or weekly MLA price series, no head
@@ -72,6 +73,11 @@ SCHEMAS = {
         "all_median_change": "float64", "difference": "float64",
         "difference_low": "float64", "difference_high": "float64",
         "difference_established": "bool", "is_decision_week": "bool",
+    },
+    "season_year_week": {
+        "year": "int64", "iso_week": "int64", "window_start": "object",
+        "change_8w": "float64", "crosses_year_end": "bool",
+        "beats_break_even_feedlot": "bool", "beats_break_even_pasture": "bool",
     },
 }
 LOG_COPY = "forecast_log"
@@ -158,6 +164,31 @@ def season_table(inputs):
     return pd.DataFrame(rows)
 
 
+def window_table(inputs):
+    """One row per historical 8-week window the simulation draws from (the
+    same changes as sell_or_wait.py): its year and week, the change, whether
+    it spans New Year, and whether it beats today's full-cost break-even of
+    each scenario. Only percentage changes: no prices."""
+    changes = inputs["changes"]
+    starts = changes.index
+    # A window compares the last day of its start week with the last day of
+    # the week HORIZON_WEEKS later; it crosses the year end if they fall in
+    # different calendar years.
+    first_day = starts + pd.Timedelta(days=6)
+    last_day = starts + pd.Timedelta(weeks=s.HORIZON_WEEKS, days=6)
+    table = pd.DataFrame({
+        "year": starts.year,
+        "iso_week": s.week_of_year(starts),
+        "window_start": starts.strftime("%Y-%m-%d"),
+        "change_8w": changes.to_numpy(),
+        "crosses_year_end": first_day.year != last_day.year,
+    })
+    for key, scenario in s.SCENARIOS.items():
+        break_even = s.full_cost_break_even(inputs["price_now"], scenario)
+        table[f"beats_break_even_{key}"] = table["change_8w"] > break_even
+    return table.astype(SCHEMAS["season_year_week"])
+
+
 def build_tables(con, run_date=None):
     """Return every dashboard table as {name: DataFrame}, columns in SCHEMAS order."""
     run_date = run_date or date.today()
@@ -168,6 +199,7 @@ def build_tables(con, run_date=None):
         "margin_simulations": sims,
         "decision_summary": summary,
         "season_by_week": season_table(inputs),
+        "season_year_week": window_table(inputs),
     }
     return {name: t[list(SCHEMAS[name])].astype(SCHEMAS[name]) for name, t in tables.items()}
 
