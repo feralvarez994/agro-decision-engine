@@ -134,13 +134,15 @@ def test_written_csv_reads_back_with_the_same_columns(tables, tmp_path):
 
 @pytest.mark.db
 def test_window_table_has_one_row_per_simulated_window(con):
-    """One row per change the simulation draws from (812 on 3 December 2026,
-    one more each week), with the windows that span New Year marked."""
+    """One row per change the simulation draws from: 812 in the published
+    week, one more for each later week, with the windows that span New Year
+    marked."""
     inputs = s.decision_inputs(con)
     w = d.window_table(inputs)
     assert list(zip(w.columns, w.dtypes.astype(str))) == EXPECTED["season_year_week"]
     changes = inputs["changes"]
-    assert len(w) == len(changes) >= 812
+    assert len(w) == len(changes) == 812
+    assert len(d.window_table(s.decision_inputs(con, "latest"))) >= 812
     assert w["window_start"].is_unique
     assert w["change_8w"].to_numpy() == pytest.approx(changes.to_numpy())
     # Crossing, checked independently: the window's two days are the Sundays
@@ -163,3 +165,29 @@ def test_window_table_break_even_marks(con):
     for key, scenario in s.SCENARIOS.items():
         be = s.full_cost_break_even(inputs["price_now"], scenario)
         assert (w[f"beats_break_even_{key}"] == (w["change_8w"] > be)).all(), key
+
+
+@pytest.mark.db
+def test_published_band_is_the_band_in_the_forecast_log(tables):
+    """By default the dashboard shows the published week, and its band is the
+    one make_forecasts.py logged for that week."""
+    band = tables["heavy_steer_band"].iloc[0]
+    assert band.forecast_week == s.PUBLISHED_AS_OF.date().isoformat()
+    log = pd.read_csv(d.LOG_PATH)
+    logged = log[(log.model == "bootstrap_since_2010") & (log.forecast_week == band.forecast_week)]
+    assert len(logged) >= 1
+    for col in ("price_now", "p05", "p10", "p25", "p50", "p90", "p50_no_drift"):
+        assert band[col] == pytest.approx(logged.iloc[0][col], abs=0.006), col
+
+
+@pytest.mark.parametrize("as_of, expected", [
+    (pd.Timestamp("2026-11-23"), "2026-11-30"),   # Monday of the week -> next Monday
+    (pd.Timestamp("2026-11-29"), "2026-12-06"),   # Sunday of the week: still that week
+])
+def test_band_run_date_uses_exactly_the_as_of_week(as_of, expected):
+    assert d.band_run_date(as_of).isoformat() == expected
+
+
+def test_as_of_argument():
+    assert d.parse_as_of("latest") == "latest"
+    assert d.parse_as_of("2026-11-23") == pd.Timestamp("2026-11-23")

@@ -1,6 +1,11 @@
 # Dashboard tables (Power BI)
 
 Written by `python src/export/dashboard_tables.py`, from the project root.
+By default every table shows the published analysis, fixed at the week of
+23 November 2026 (`PUBLISHED_AS_OF` in `src/simulation/sell_or_wait.py`), so
+it matches the README and the case-study page. `--as-of latest` uses the
+newest complete week, and `--as-of YYYY-MM-DD` any week. The copy of the
+forecast log is always the whole log, which updates weekly.
 The CSV files are generated, not versioned (see `.gitignore`): run the script
 after the weekly flow to refresh them. Every figure comes from the functions
 that `src/simulation/sell_or_wait.py` prints and `src/forecast/make_forecasts.py`
@@ -29,7 +34,7 @@ One row: today's 8-week band for the heavy steer price, the same band that
 
 | Column | Type | Meaning |
 |---|---|---|
-| `run_date` | date | Day the table was made. |
+| `run_date` | date | Run date the band is computed for: the Monday after the as-of week (today with `--as-of latest`). The band uses the newest week that ended before it. |
 | `forecast_week` | date | Monday of the newest complete price week used. |
 | `target_week` | date | Week whose price is forecast: `forecast_week` + 8 weeks. |
 | `target_known_on` | date | Day the outcome is published (Sunday of the target week). |
@@ -116,8 +121,8 @@ pattern is exploratory: it comes from 2010-2019 and does not repeat since 2020
 ## season_year_week.csv
 
 One row per historical 8-week window the simulation draws from: the same
-changes as `sell_or_wait.py` (complete price weeks since 2010; about 810,
-one more each week). Windows that start or end in a week cut by the
+changes as `sell_or_wait.py` (complete price weeks since 2010: 812 in the
+published week, one more for each later week). Windows that start or end in a week cut by the
 year-end break are not in the simulation, so they are not here either.
 For a year x week heat map, or to see which years make the seasonal
 pattern. Only percentage changes: no prices.

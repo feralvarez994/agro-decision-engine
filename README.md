@@ -9,6 +9,12 @@ cattle price 8 weeks ahead, and does that uncertainty make waiting worth it?
 beat a naive baseline, so the project quantifies price uncertainty instead of
 predicting a single price. Public data only: no farm-level data.
 
+*Figures as of the week of 23 November 2026; the forecast log updates weekly.*
+The published analysis is fixed at that price week (`PUBLISHED_AS_OF` in
+`src/simulation/sell_or_wait.py`), so the figures below do not move when new
+prices arrive; `python src/export/dashboard_tables.py --as-of latest` gives the
+same tables for the newest week.
+
 ## Key findings
 
 1. Gradient boosting models using climate, US market prices and the AUD/USD
@@ -29,15 +35,15 @@ predicting a single price. Public data only: no farm-level data.
    feedlot; interest at 7% a year, about A$25 per animal; and 1% mortality,
    about A$23), waiting 8 weeks had a median of A$106 per animal in the
    feedlot (90% interval of the median A$79 to 133, waiting wins 69%) and
-   about A$0 on pasture (A$2, interval A$-22 to 23, waiting wins 50%). The
-   10th percentile was a loss of A$172 and A$231, and the average of the
-   worst 10% a loss of A$282 and A$327. As a rule, waiting pays only if the
+   about A$0 on pasture (A$2, interval -A$22 to +A$23, waiting wins 50%). The
+   10th percentile was -A$172 (feedlot) and -A$231 (pasture), and the average
+   of the worst 10% -A$282 and -A$327. As a rule, waiting pays only if the
    price is expected to fall by less than 2.7% (feedlot) or to rise by more
    than 1.0% (pasture) in 8 weeks; the historical median change is +1.1%.
    Freight and commissions are not included. For a decision in late
    November, a season stress test (only the windows that started within two
    weeks of week 48) gives A$49 in the feedlot (interval A$-15 to 174) and
-   A$-51 on pasture, but the seasonal difference itself is not established
+   -A$51 on pasture, but the seasonal difference itself is not established
    (interval -4.5 to +2.0 percentage points of median change).
    *Assumptions, not from a published source:* the feedlot
    gain range (1.6-2.4 kg a day), the 7% interest rate and the 1%
@@ -49,8 +55,9 @@ predicting a single price. Public data only: no farm-level data.
    not a profit.** With feed costs only (a fixed gain of 2.0 and 0.5 kg a day,
    no interest or mortality) the medians are A$157 and A$51, and the 10th
    percentile was a loss of A$100 and A$170 (waiting won in 77% and 61% of the
-   simulations). With feed costs only, across two price indicators and three
-   history windows the median stayed positive in all 12 variants (A$23-216),
+   simulations). With feed costs only, across two price indicators, three
+   history windows and the two scenarios the median stayed positive in all 12
+   variants (A$23-216),
    while the 10th-percentile loss ranged from A$89 to A$343. Two caveats: with
    the last five years of history the 90% interval of the pasture median
    crosses 0 (A$-32 to 70 with the heavy steer, A$-59 to 97 with the EYCI;
@@ -203,12 +210,12 @@ recommendation.
   the changes are drawn without regard to the season or the current price
   level. For the season, `sell_or_wait.py` shows a stress test next to the
   pooled result.
-- The year-end break removes 51 of the 863 heavy steer 8-week windows since
+- The year-end break removes 50 of the 862 heavy steer 8-week windows since
   2010: those that start or end in the Christmas or New Year week.
   `src/simulation/year_end_windows.py` rebuilds them from the last published
   day of each incomplete week and finds them more volatile than the complete
   windows (standard
-  deviation of the 8-week change 10.2% against 8.0%, leaving out the windows
+  deviation of the 8-week change 10.3% against 8.0%, leaving out the windows
   that use three holiday values that jump more than 10% from the day before:
   25 December 2014, 26 December 2017 and 25 December 2024); the price band
   and the simulated margins may be somewhat too narrow. Whether the 8-week

@@ -84,7 +84,10 @@ def compare_table(con):
 
 @pytest.fixture(scope="module")
 def prices(heavy_steer_weekly):
-    return heavy_steer_weekly
+    """The heavy steer prices of the published analysis (up to the week of
+    sell_or_wait.PUBLISHED_AS_OF), so the README figures do not move when a
+    new week of prices arrives."""
+    return s.prices_as_of(heavy_steer_weekly)
 
 
 @pytest.fixture(scope="module")
@@ -147,19 +150,20 @@ def readme_figures():
     def find(pattern, what):
         match = re.search(pattern, text)
         assert match, f"README key finding 2 no longer has the {what} sentence"
-        return [float(g) for g in match.groups()]
+        # Amounts may be written -A$22 or +A$23: drop "A$" and keep the sign.
+        return [float(g.replace("A$", "")) for g in match.groups()]
 
     f_med, f_low, f_high, f_win, p_med, p_low, p_high, p_win = find(
         r"a median of A\$(-?\d+) per animal in the feedlot \(90% interval of the median "
         r"A\$(-?\d+) to (-?\d+), waiting wins (\d+)%\) and about A\$0 on pasture "
-        r"\(A\$(-?\d+), interval A\$(-?\d+) to (-?\d+), waiting wins (\d+)%\)", "full-cost")
+        r"\(A\$(-?\d+), interval ([-+]?A\$\d+) to ([-+]?A\$\d+), waiting wins (\d+)%\)", "full-cost")
     f_p10, p_p10, f_tail, p_tail = find(
-        r"The 10th percentile was a loss of A\$(\d+) and A\$(\d+), and the average of the "
-        r"worst 10% a loss of A\$(\d+) and A\$(\d+)", "full-cost tail")
+        r"The 10th percentile was -A\$(\d+) \(feedlot\) and -A\$(\d+) \(pasture\), and the "
+        r"average of the worst 10% -A\$(\d+) and -A\$(\d+)", "full-cost tail")
     f_rule, p_rule = find(r"fall by less than (\d+\.\d)% \(feedlot\) or to rise by more than "
                           r"(\d+\.\d)% \(pasture\)", "decision rule")
     f_season, f_s_low, f_s_high, p_season = find(
-        r"gives A\$(-?\d+) in the feedlot \(interval A\$(-?\d+) to (-?\d+)\) and A\$(-?\d+) "
+        r"gives A\$(-?\d+) in the feedlot \(interval A\$(-?\d+) to (-?\d+)\) and (-?A\$\d+) "
         r"on pasture", "season stress test")
     fo_f, fo_p, fo_f_p10, fo_p_p10 = find(
         r"With feed costs only \(.*?\) the medians are A\$(\d+) and A\$(\d+), and the 10th "

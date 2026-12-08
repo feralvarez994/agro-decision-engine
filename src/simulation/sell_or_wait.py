@@ -106,6 +106,12 @@ SEASON_WEEKS = 2       # the decision's week of the year +/- this many weeks
 # means: more than one whole week of the neighbourhood is missing.
 LOW_CONFIDENCE_SHARE = 0.8
 
+# The published analysis (README, docs/index.html, charts) is fixed at this
+# price week, so its figures do not move when a new week of prices arrives.
+# Pass as_of="latest" to use every week in the database. The forecast log
+# (make_forecasts.py) always uses the latest week and ignores this.
+PUBLISHED_AS_OF = pd.Timestamp("2026-11-23")   # Monday of the week of 23 November 2026
+
 SOURCE_NOTE = "Source: Meat & Livestock Australia (NLRS). Reproduced courtesy of Meat & Livestock Australia Limited - www.mla.com.au"
 
 
@@ -530,12 +536,22 @@ def plot_scenarios(margins, path):
     plt.close(fig)
 
 
-def decision_inputs(con):
+def prices_as_of(prices, as_of=PUBLISHED_AS_OF):
+    """Return the weekly prices known in the week `as_of` (a date, or
+    "latest" for every week). Weeks are indexed by their Monday, so the
+    week of `as_of` itself is kept."""
+    if isinstance(as_of, str) and as_of == "latest":
+        return prices
+    return prices[prices.index <= pd.Timestamp(as_of)]
+
+
+def decision_inputs(con, as_of=PUBLISHED_AS_OF):
     """Return what every result of the simulation starts from, as a dict:
-    prices (weekly heavy steer), last_week (newest complete week), price_now,
-    changes (historical HORIZON_WEEKS changes since HISTORY_START) and
-    loss_limit (A$ per animal that counts as a large loss)."""
-    prices = load_heavy_steer_weekly(con)
+    prices (weekly heavy steer up to the week `as_of`), last_week (newest
+    complete week), price_now, changes (historical HORIZON_WEEKS changes since
+    HISTORY_START that end by then) and loss_limit (A$ per animal that counts
+    as a large loss). By default the published week; "latest" for all data."""
+    prices = prices_as_of(load_heavy_steer_weekly(con), as_of)
     last_week = prices.dropna().index.max()
     price_now = prices.loc[last_week]
     return {

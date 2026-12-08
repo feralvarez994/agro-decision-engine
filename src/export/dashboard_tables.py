@@ -19,10 +19,17 @@ cannot be read without it; the forecast log has the same column.
 SCHEMAS fixes the columns and types of every table; tests/test_dashboard_tables.py
 fails if they change, and outputs/dashboard/README.md describes each column.
 
+By default the tables show the published analysis, fixed at the week of
+sell_or_wait.PUBLISHED_AS_OF, so they match the README and docs/index.html.
+--as-of latest uses every week in the database; --as-of YYYY-MM-DD any week.
+The copy of the forecast log is always the whole log.
+
 Read-only: it opens the database read-only. Run from the project root:
     python src/export/dashboard_tables.py
+    python src/export/dashboard_tables.py --as-of latest
 """
 
+import argparse
 import json
 import shutil
 import sys
@@ -84,7 +91,8 @@ LOG_COPY = "forecast_log"
 
 
 def band_table(con, run_date):
-    """One row: the heavy steer band that make_forecasts.py logs today."""
+    """One row: the heavy steer band that make_forecasts.py logs when it runs
+    on `run_date` (it uses the newest complete week that ended before then)."""
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     quantiles = config["heavy_steer_band"]["quantiles"]
     prices = live_model.load_heavy_steer_weekly(con)
@@ -189,10 +197,20 @@ def window_table(inputs):
     return table.astype(SCHEMAS["season_year_week"])
 
 
-def build_tables(con, run_date=None):
-    """Return every dashboard table as {name: DataFrame}, columns in SCHEMAS order."""
-    run_date = run_date or date.today()
-    inputs = s.decision_inputs(con)
+def band_run_date(as_of):
+    """The run date at which the band uses exactly the week `as_of`: the
+    Monday after it (that week ended the day before). Today for "latest"."""
+    if isinstance(as_of, str) and as_of == "latest":
+        return date.today()
+    return (pd.Timestamp(as_of) + pd.Timedelta(weeks=1)).date()
+
+
+def build_tables(con, as_of=s.PUBLISHED_AS_OF):
+    """Return every dashboard table as {name: DataFrame}, columns in SCHEMAS
+    order, with the prices up to the week `as_of` (the published week by
+    default; "latest" for every week)."""
+    run_date = band_run_date(as_of)
+    inputs = s.decision_inputs(con, as_of)
     sims, summary = margin_tables(inputs)
     tables = {
         "heavy_steer_band": band_table(con, run_date),
@@ -217,9 +235,21 @@ def write_tables(tables, out_dir=OUT_DIR, log_path=LOG_PATH):
     return paths + [log_copy]
 
 
-def main():
+def parse_as_of(text):
+    """--as-of value: "latest", or a date whose week is used."""
+    return "latest" if text == "latest" else pd.Timestamp(text)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Write the Power BI tables.")
+    parser.add_argument("--as-of", type=parse_as_of, default=s.PUBLISHED_AS_OF,
+                        help='week of the figures: "latest" or YYYY-MM-DD '
+                             f"(default: the published week, {s.PUBLISHED_AS_OF.date()})")
+    as_of = parser.parse_args(argv).as_of
     con = duckdb.connect(str(DB_PATH), read_only=True)
-    for path in write_tables(build_tables(con)):
+    tables = build_tables(con, as_of)
+    print(f"Figures as of the week of {tables['decision_summary']['forecast_week'].iloc[0]}")
+    for path in write_tables(tables):
         rows = sum(1 for _ in path.open(encoding="utf-8")) - 1
         print(f"{path.relative_to(ROOT)}: {rows} rows")
 

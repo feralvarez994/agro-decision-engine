@@ -23,6 +23,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "forecast"))
 from live_model import HISTORY_START, HORIZON_WEEKS, load_heavy_steer_weekly  # noqa: E402
+from sell_or_wait import PUBLISHED_AS_OF, prices_as_of  # noqa: E402
 
 DB_PATH = Path("data/agro.duckdb")
 JUMP_THRESHOLD = 0.10   # a last-day move larger than this is treated as a holiday outlier
@@ -69,10 +70,14 @@ def holiday_outliers(con, weeks):
     return jumps[jumps.abs() > JUMP_THRESHOLD]
 
 
-def summary(con):
-    """Return the figures of the diagnostic as a dict."""
-    weeks = weekly_any_day(con)
-    complete = window_changes(load_heavy_steer_weekly(con))
+def summary(con, as_of=PUBLISHED_AS_OF):
+    """Return the figures of the diagnostic as a dict, with the weeks up to
+    `as_of` (the published week by default; "latest" for all data)."""
+    weeks = prices_as_of(weekly_any_day(con), as_of)
+    # Weeks after the last complete one are still in progress, not cut by the
+    # year-end break: leave them out, or the current week counts as "lost".
+    weeks = weeks[weeks.index <= weeks.index[weeks["n_days"] == 7].max()]
+    complete = window_changes(prices_as_of(load_heavy_steer_weekly(con), as_of))
     rebuilt = window_changes(weeks["price"])
     recoverable = rebuilt[~rebuilt.index.isin(complete.index)]
 

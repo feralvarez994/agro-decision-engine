@@ -68,7 +68,7 @@ def test_every_figure_on_the_page_is_in_the_readme(page):
 
 def test_headline_figures_are_marked(page):
     """The numbers a reader takes away must be checked, so they must be marked."""
-    for figure in ("A$106", "A$2", "69%", "50%", "56.3", "A$79 to 133", "A$-22 to 23"):
+    for figure in ("A$106", "A$2", "69%", "50%", "56.3", "A$79 to 133", "−A$22 to +A$23"):
         assert figure in page.figures, figure
 
 

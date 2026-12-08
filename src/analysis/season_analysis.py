@@ -211,9 +211,10 @@ def arc_test(a, weeks, n_perm=N_PERM, seed=1):
 # Report
 # --------------------------------------------------------------------------
 
-def summary(con, n_perm=N_PERM, seeds=SEEDS):
-    """Everything the report prints, as a dict (the tests read it)."""
-    table = year_week_table(s.load_heavy_steer_weekly(con))
+def summary(con, n_perm=N_PERM, seeds=SEEDS, as_of=s.PUBLISHED_AS_OF):
+    """Everything the report prints, as a dict (the tests read it), with the
+    prices up to `as_of` (the published week by default; "latest" for all)."""
+    table = year_week_table(s.prices_as_of(s.load_heavy_steer_weekly(con), as_of))
     a = table.to_numpy()
     years = table.index.to_numpy()
     out = {"table": table, "pooled_share": pooled_share(a),
