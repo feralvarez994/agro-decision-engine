@@ -39,6 +39,7 @@
   .card { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: .9rem 1rem; }
   .card .big { display: block; font-size: 1.5rem; font-weight: 700; line-height: 1.25; }
   .card p { margin: .3rem 0 0; font-size: .92rem; color: var(--muted); }
+  .caveat { margin: .9rem 0 0; font-size: .92rem; color: var(--muted); font-style: italic; }
   .note { background: var(--warn-soft); border-radius: 8px; padding: .8rem 1rem; font-size: .95rem; }
   figure { margin: 1.4rem 0; }
   figure img { width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 8px; display: block; }
@@ -68,10 +69,12 @@
       <div class="card"><span class="big">No model beat &ldquo;no change&rdquo;</span>
         <p>Climate, US prices and AUD/USD did not improve an 8-week price forecast.</p></div>
       <div class="card"><span class="big">Feedlot: <span class="n">A$106</span></span>
-        <p>Median gain per animal from waiting 8 weeks, full costs. Waiting wins <span class="n">69%</span> of simulations.</p></div>
+        <p>Median gain per animal from waiting 8 weeks, full costs. Waiting comes out ahead in <span class="n">69%</span> of 10,000 simulated outcomes.</p></div>
       <div class="card"><span class="big">Pasture: a coin flip</span>
-        <p>Median <span class="n">A$2</span> per animal; waiting wins <span class="n">50%</span> of simulations.</p></div>
+        <p>Median <span class="n">A$2</span> per animal; waiting comes out ahead in <span class="n">50%</span> of 10,000 simulated outcomes.</p></div>
     </div>
+    <p class="caveat">Under assumed costs and a price history that includes a 2010-2026 rise. Not a recommendation.</p>
+    <p class="caveat">Figures as of the week of 23 November 2026; the forecast log updates weekly.</p>
   </div>
 </header>
 
@@ -136,9 +139,9 @@
 <p>With full costs (uncertain daily gain, feed, interest and mortality), waiting 8 weeks had a
   median of <span class="n">A$106</span> per animal in the feedlot (90% interval of the median
   <span class="n">A$79 to 133</span>) and about A$0 on pasture (<span class="n">A$2</span>, interval
-  <span class="n">A$-22 to 23</span>). The tails are wide: the 10th percentile was a loss of
-  <span class="n">A$172</span> and <span class="n">A$231</span>, and the average of the worst 10% a
-  loss of <span class="n">A$282 and A$327</span>.</p>
+  <span class="n">−A$22 to +A$23</span>). The tails are wide. Feedlot: 10th percentile
+  <span class="n">−A$172</span>, worst-10% average <span class="n">−A$282</span>. Pasture:
+  <span class="n">−A$231</span> and <span class="n">−A$327</span>.</p>
 <figure>
   <a href="margin_distribution.png"><img src="margin_distribution.png" alt="Histogram of the gain or loss per animal from waiting 8 weeks: the feedlot distribution is centred above break-even, the pasture distribution is centred on it, and both have long tails of losses." loading="lazy" width="1238" height="700"></a>
   <figcaption>Gain or loss per animal from waiting 8 weeks instead of selling now, full costs.
@@ -147,14 +150,14 @@
 <p>As a rule, waiting pays only if the price is expected to fall by less than
   <span class="n">2.7%</span> (feedlot) or to rise by more than <span class="n">1.0%</span>
   (pasture) in 8 weeks. Counting feed only, the medians are <span class="n">A$157</span> and
-  <span class="n">A$51</span>, and across two price indicators and three history windows the median
-  stayed positive in all 12 variants (<span class="n">A$23-216</span>): the cost assumptions move
-  the answer more than the price data does.</p>
+  <span class="n">A$51</span>. Across 12 feed-only variants (two price indicators, three history
+  windows and the two scenarios) the median stayed positive (<span class="n">A$23-216</span>):
+  both the cost assumptions and the choice of price data move the answer.</p>
 
 <h3>3. A seasonal pattern that does not hold up</h3>
 <p>For a late-November decision, a season stress test (only the historical windows that started
   within two weeks of week 48) gives <span class="n">A$49</span> in the feedlot and
-  <span class="n">A$-51</span> on pasture. But the seasonal difference itself is not established:
+  <span class="n">−A$51</span> on pasture. But the seasonal difference itself is not established:
   the weakness of late-spring windows comes from 2010-2019 (median change
   <span class="n">-3.4%</span>) and does not repeat in 2020-2026 (<span class="n">+1.0%</span>).
   The simulation keeps the pooled result as the headline and shows the season as a stress test.</p>
@@ -163,11 +166,11 @@
 <p>A prototype that reports a single attractive number is easy to build. Most of the work here
   went into making each number survive scrutiny.</p>
 <ul>
-  <li><strong>Audit.</strong> The code and methods were audited, with every finding ranked by
-    severity and turned into a test. Critical reviews followed: one stress-testing the
-    assumptions, one asking whether the outputs support an actual decision, and one on
-    statistical methods (overlapping windows, effective sample size, multiple comparisons). Each finding was re-computed independently
-    before being accepted, and the corrections are written up in
+  <li><strong>Audit.</strong> The code and methods were audited with AI review agents (Claude
+    Code subagents), and every finding was re-computed before being accepted. Findings were
+    ranked by severity and turned into tests. The reviews covered the assumptions, whether the
+    outputs support an actual decision, and the statistical methods (overlapping windows,
+    effective sample size, multiple comparisons); the corrections are written up in
     <a href="https://github.com/feralvarez994/agro-decision-engine/blob/main/docs/critic_review.md">the critic review</a>.
     One example: the seasonal pattern above was first read as real; a placebo that shuffles
     the calendar of each year, adjusted for the <span class="n">72 variants</span> tried, showed it
@@ -198,7 +201,7 @@
   <li>Climate comes from only two grid points, while the EYCI reflects the whole eastern
     market. Export volumes and the herd cycle are not used.</li>
   <li>The simulation assumes the future resembles 2010-2026, including the price rise in that
-    period. The year-end break removes <span class="n">51 of the 863</span> heavy steer 8-week
+    period. The year-end break removes <span class="n">50 of the 862</span> heavy steer 8-week
     windows, so the price band may be somewhat too narrow.</li>
   <li>The live weight, the feedlot gain range, interest and mortality are assumptions, and
     freight and commissions are not included. The results are not a recommendation.</li>

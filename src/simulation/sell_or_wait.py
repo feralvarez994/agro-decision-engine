@@ -106,6 +106,12 @@ SEASON_WEEKS = 2       # the decision's week of the year +/- this many weeks
 # means: more than one whole week of the neighbourhood is missing.
 LOW_CONFIDENCE_SHARE = 0.8
 
+# The published analysis (README, docs/index.html, charts) is fixed at this
+# price week, so its figures do not move when a new week of prices arrives.
+# Pass as_of="latest" to use every week in the database. The forecast log
+# (make_forecasts.py) always uses the latest week and ignores this.
+PUBLISHED_AS_OF = pd.Timestamp("2026-11-23")   # Monday of the week of 23 November 2026
+
 SOURCE_NOTE = "Source: Meat & Livestock Australia (NLRS). Reproduced courtesy of Meat & Livestock Australia Limited - www.mla.com.au"
 
 
@@ -530,13 +536,58 @@ def plot_scenarios(margins, path):
     plt.close(fig)
 
 
+def prices_as_of(prices, as_of=PUBLISHED_AS_OF):
+    """Return the weekly prices known in the week `as_of` (a date, or
+    "latest" for every week). Weeks are indexed by their Monday, so the
+    week of `as_of` itself is kept."""
+    if isinstance(as_of, str) and as_of == "latest":
+        return prices
+    return prices[prices.index <= pd.Timestamp(as_of)]
+
+
+def decision_week(prices):
+    """Return the week of the decision: the newest complete week of a weekly
+    series (load_heavy_steer_weekly keeps only weeks with 7 days of price).
+    Cut the series with prices_as_of first to get the published week. The
+    script, the comparison, the dashboard export and the tests all use this."""
+    return prices.dropna().index.max()
+
+
+def decision_inputs(con, as_of=PUBLISHED_AS_OF):
+    """Return what every result of the simulation starts from, as a dict:
+    prices (weekly heavy steer up to the week `as_of`), last_week (newest
+    complete week), price_now, changes (historical HORIZON_WEEKS changes since
+    HISTORY_START that end by then) and loss_limit (A$ per animal that counts
+    as a large loss). By default the published week; "latest" for all data."""
+    prices = prices_as_of(load_heavy_steer_weekly(con), as_of)
+    last_week = decision_week(prices)
+    price_now = prices.loc[last_week]
+    return {
+        "prices": prices, "last_week": last_week, "price_now": price_now,
+        "changes": historical_changes(prices, HORIZON_WEEKS),
+        "loss_limit": LOSS_TOLERANCE_SHARE * price_now / 100 * LIVE_WEIGHT_KG,
+    }
+
+
+def cost_cases(price_now, scenario):
+    """Return the two cost cases of a scenario as functions from an array of
+    price changes to an array of margins: {"full_costs": ..., "feed_only": ...}.
+    median_interval takes them as its margin_of."""
+    def full_costs(c):
+        return simulate_full_cost_margin(price_now, c, scenario)
+
+    def feed_only(c):
+        return simulate_margin(price_now, c, scenario["live_gain"], scenario["feed_cost"])
+
+    return {"full_costs": full_costs, "feed_only": feed_only}
+
+
 def main():
     """Run both scenarios, print the results and save the two charts."""
     con = duckdb.connect(str(DB_PATH), read_only=True)
-    prices = load_heavy_steer_weekly(con)
-    last_week = prices.dropna().index.max()
-    price_now = prices.loc[last_week]
-    changes = historical_changes(prices, HORIZON_WEEKS)
+    inputs = decision_inputs(con)
+    prices, last_week, price_now = inputs["prices"], inputs["last_week"], inputs["price_now"]
+    changes, loss_limit = inputs["changes"], inputs["loss_limit"]
     # The last five years, to see how much the history window matters.
     recent = changes[changes.index >= changes.index.max() - pd.DateOffset(years=5)]
 
@@ -558,7 +609,6 @@ def main():
           f"(A${mortality:.0f}). This is the main case.")
     print("  FEED ONLY:  fixed daily gain; only the feed is costed.")
     print("  Neither case includes freight or commissions.")
-    loss_limit = LOSS_TOLERANCE_SHARE * price_now / 100 * LIVE_WEIGHT_KG
     print(f"  Uncertainty of the median: {INTERVAL:.0%} interval, block bootstrap by calendar "
           f"year ({BOOTSTRAP_REPS} replicates). It says how well the median is known, not "
           f"how much one animal can gain or lose: for that, see the percentiles.")
@@ -567,12 +617,8 @@ def main():
 
     margins = {}
     for key, s in SCENARIOS.items():
-        def feed_only(c, s=s):
-            return simulate_margin(price_now, c, s["live_gain"], s["feed_cost"])
-
-        def full_costs(c, s=s):
-            return simulate_full_cost_margin(price_now, c, s)
-
+        cases = cost_cases(price_now, s)
+        feed_only, full_costs = cases["feed_only"], cases["full_costs"]
         margin = feed_only(changes)
         full = full_costs(changes)
         margins[key] = full

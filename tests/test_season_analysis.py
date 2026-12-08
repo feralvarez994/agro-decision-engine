@@ -76,7 +76,7 @@ def test_readme_quotes_the_season_analysis(heavy_steer_weekly):
     import re
     from conftest import ROOT
     text = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
-    t = sa.year_week_table(heavy_steer_weekly)
+    t = sa.year_week_table(sa.s.prices_as_of(heavy_steer_weekly))
     a, years = t.to_numpy(), t.index.to_numpy()
 
     def median(sel):

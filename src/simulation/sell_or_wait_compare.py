@@ -24,8 +24,8 @@ import pandas as pd
 
 from sell_or_wait import (
     DB_PATH, DRESSING_PERCENTAGE, HISTORY_START, HORIZON_DAYS, HORIZON_WEEKS, INTERVAL, LIVE_WEIGHT_KG,
-    N_SIMULATIONS, RNG_SEED, SCENARIOS, load_heavy_steer_weekly, load_weekly_prices,
-    median_interval,
+    N_SIMULATIONS, PUBLISHED_AS_OF, RNG_SEED, SCENARIOS, load_heavy_steer_weekly, load_weekly_prices,
+    decision_week, median_interval, prices_as_of,
 )
 SINCE_START = f"since {HISTORY_START[:4]}"
 WINDOWS = [SINCE_START, "last 5 years", f"{SINCE_START}, no drift"]
@@ -80,16 +80,18 @@ def simulate(price_now, changes, weight_now, weight_future, feed_cost):
     return break_even, wait - feed_cost - sell_now
 
 
-def load_series(con):
-    """Return {name: (weekly prices, weight factor)} for the two indicators.
+def load_series(con, as_of=PUBLISHED_AS_OF):
+    """Return {name: (weekly prices, weight factor)} for the two indicators,
+    up to the week `as_of` (the published week by default, see
+    sell_or_wait.prices_as_of).
 
     The EYCI is a carcass price, so the animal is valued by its carcass
     weight (factor = dressing percentage); the heavy steer is a live-weight
     price (factor 1).
     """
     return {
-        "EYCI (c/kg cwt)": (load_weekly_prices(con), DRESSING_PERCENTAGE),
-        "Heavy steer (c/kg lwt)": (load_heavy_steer_weekly(con), 1.0),
+        "EYCI (c/kg cwt)": (prices_as_of(load_weekly_prices(con), as_of), DRESSING_PERCENTAGE),
+        "Heavy steer (c/kg lwt)": (prices_as_of(load_heavy_steer_weekly(con), as_of), 1.0),
     }
 
 
@@ -102,7 +104,7 @@ def comparison_table(series):
     """
     rows = []
     for name, (prices, factor) in series.items():
-        price_now = prices.dropna().iloc[-1]
+        price_now = prices.loc[decision_week(prices)]
         weight_now = LIVE_WEIGHT_KG * factor
         changes = horizon_changes(prices)
         for scenario in SCENARIOS.values():
@@ -148,7 +150,7 @@ def main():
     print(f"Animal: {LIVE_WEIGHT_KG:.0f} kg live ({LIVE_WEIGHT_KG * DRESSING_PERCENTAGE:.0f} kg carcass "
           f"at {DRESSING_PERCENTAGE:.0%}), waiting {HORIZON_WEEKS} weeks\n")
     for name, (prices, factor) in series.items():
-        price_now = prices.dropna().iloc[-1]
+        price_now = prices.loc[decision_week(prices)]
         print(f"{name}: latest price {price_now:.1f}, animal worth "
               f"A${price_now / 100 * LIVE_WEIGHT_KG * factor:,.0f} today")
 
